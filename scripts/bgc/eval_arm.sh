@@ -86,7 +86,9 @@ for NFE in 1 2; do
     torchrun --max-restarts=0 --standalone --nproc-per-node="${NUM_GPUS}" scripts/evaluate.py \
         "metrics=${METRICS}" \
         "dataset.resolution=[1,256,256]" \
+        "dataset.src_val=null" \
         "gen_dataset.src=${GEN_DIR}" \
+        "gen_dataset.src_val=null" \
         "gen_dataset.resolution=[1,256,256]" \
         "gen_dataset.label_shape=[]" \
         "save_path=${GEN_DIR}/metrics.json"
