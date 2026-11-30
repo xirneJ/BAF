@@ -30,7 +30,7 @@ def init(disable_c10d_logging: bool=True, timeout_seconds: int=None):
     if 'WORLD_SIZE' not in os.environ:
         os.environ['WORLD_SIZE'] = '1'
 
-    backend = 'gloo' if os.name == 'nt' else 'nccl'
+    backend = 'gloo' if (os.name == 'nt' or int(os.environ.get('WORLD_SIZE', '1')) <= 1) else 'nccl'
     timeout_kwargs = {} if timeout_seconds is None else dict(timeout=datetime.timedelta(seconds=timeout_seconds))
     torch.distributed.init_process_group(backend=backend, init_method='env://', **timeout_kwargs)
     torch.cuda.set_device(int(os.environ.get('LOCAL_RANK', '0')))
@@ -147,6 +147,8 @@ def safe_broadcast(tensor: torch.Tensor):
 # Aggregation utils.
 
 def mean_across_gpus(x: torch.Tensor) -> torch.Tensor:
+    if get_world_size() == 1:
+        return x
     assert str(x.device) != 'cpu', f"Cannot reduce tensor on CPU: {x.device}"
     torch.distributed.reduce(x, dst=0, op=torch.distributed.ReduceOp.SUM)
     return x / get_world_size()
