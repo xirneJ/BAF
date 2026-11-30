@@ -5,3 +5,8 @@ defaults:
 name: local
 local_disk_space: 500
 datasets_host: ~
+
+# HuggingFace mirror for machines that cannot reach huggingface.co directly.
+# Override/remove this line if your network reaches HF directly.
+before_train_commands:
+  - export HF_ENDPOINT=https://hf-mirror.com
