@@ -120,7 +120,7 @@ BAF/
 
 ```bash
 cd ~/qiangchen/BAF
-mkdir -p data snapshots .cache
+mkdir -p data snapshots .cache experiments
 ln -sfn ../venv env && ls env/bin/python
 
 # 如果 ImageNet 已在别处，移到项目内（推荐，注意磁盘）：
