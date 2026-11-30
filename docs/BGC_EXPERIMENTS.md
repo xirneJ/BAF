@@ -146,6 +146,21 @@ ln -sfn ../venv env && ls env/bin/python
 - ImageNet-1K 原始数据（`.../folder_datasets_path/imagenet/{train,val}`）：若还没有，
   `python scripts/data_scripts/prepare_imagenet.py --target_directory data/imagenet`
   （ImageNet 官方下载需人工授权，通常你已有现成数据）。
+- 如果服务器上的 ImageNet 是 **class-folder 结构**（`train/<wnid>/*.JPEG`，例如只读挂载盘），
+  而你的项目盘放不下 150G 原始数据，可以用脚本生成一份“扁平视图”（图片软链 + 同名
+  `.meta.json`，不复制图片）：
+
+  ```bash
+  python scripts/bgc/prepare_flat_imagenet.py \
+    --raw /mnt/win/data/imagenet --out data/imagenet_flat --per-class 100
+  # data/imagenet_flat/train/ 下会得到 100k 图片软链 + 100k meta（约几百 MB）
+  ```
+
+  之后抽 latents / 训练时把 `dataset.src` 指向 `data/imagenet_flat/train/`；不需要 val 时
+  用 `subset=train dataset.src_val=null`。
+- **注意**：有些现成数据集的“扁平文件”其实是指向原始目录的软链，原始目录被删后就是坏链
+  （`find <dir> -xtype l` 可查）。坏链会导致抽 latents 时每个 batch 读图失败、最终没有输出，
+  必须换成真实可读的数据源。
 - VAE checkpoint：把 `sd_vae_ft_ema.pt` 放到 `${project_path}/snapshots/sd_vae_ft_ema.pt`
   （与原仓库 README 一致，可从 HF `snap-research/alphaflow` 下载）。
 - **SD-VAE latents**：第一次 launch 会自动执行 pre-extraction（把 ImageNet 编码成
