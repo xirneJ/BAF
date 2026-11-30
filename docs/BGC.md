@@ -46,8 +46,17 @@ The paper proves the decomposition
 L_total = L_TFM + L_TC + C,
 ```
 
-where `C` does not depend on the online network parameters. Therefore BGC uses
-the following two gradients of the *same released objective*:
+with the exact pointwise constant
+
+```text
+C = w * (||u_target||^2 - ||v_t||^2).
+```
+
+Here `u_target`, `v_t`, and the adaptive weight `w` are all detached/no-grad,
+so `dC/dtheta = 0` for the current backward pass. `C` is nevertheless not a
+universal constant across training states: it changes when the frozen targets
+and weights change. Therefore BGC uses the following two gradients of the
+*same released objective at the current parameter state*:
 
 ```text
 L_D = mean(w * L_TFM)       (trajectory direction / flow-matching term)
@@ -59,6 +68,17 @@ g_I = grad_theta L_I
 `L_I` is a signed consistency cross-term, not an artificially constructed
 non-negative loss. The official adaptive weight and alpha-dependent multiplier
 `m` are preserved in both terms. The alpha value is not reused as a BGC weight.
+
+### Alpha=0 versus alpha>0
+
+- At `alpha=0` and `r<t`, the target uses the MeanFlow JVP path. Since
+  `u_target = v_t - (t-r) du/dt`, the interval term becomes
+  `2w(t-r)(du/dt)^T p`, matching the paper's MeanFlow TFM/TC decomposition.
+- At `0<alpha<=1`, `u_target` is the finite-interval target built from the
+  intermediate stop-gradient network at `s=alpha*r+(1-alpha)*t`. The identity
+  `L_total=L_D+L_I+C` still holds algebraically, but `L_I` is now a generalized
+  finite-interval consistency cross-term. It should not be described as the
+  paper's original continuous MeanFlow TC formula.
 
 ## 2. Compensation equations
 
@@ -72,23 +92,47 @@ c = g_D^T g_I
 s = c / (sqrt(a b) + eps)
 ```
 
-For `c < 0` and `c^2 < a b`, the implementation uses the midpoint of each
-one-step descent interval:
+For `c < 0` and `c^2 < a b`, the default implementation uses the lower-bound
+strategy:
 
 ```text
-lambda_D = 0.5 * (-c / b + a / (-c))
-lambda_I = 0.5 * (-c / a + b / (-c))
+lambda_D = (-c / b) * (1 + delta_D)
+lambda_I = (-c / a) * (1 + delta_I)
 
 d_D = g_D + lambda_D g_I
 d_I = g_I + lambda_I g_D
 d_total = 0.5 * (d_D + d_I)
 ```
 
+The strict one-step descent intervals are
+
+```text
+-c/b < lambda_D < a/(-c)
+-c/a < lambda_I < b/(-c)
+```
+
+and the lower-bound strategy is feasible iff both inequalities hold. The code
+checks the actual computed coefficients after each step. It does not clamp a
+coefficient to a maximum and then claim the theoretical guarantee still holds.
+If the requested `delta` would leave the interval, the update is skipped and
+`coefficients_feasible=False`, `update_skipped=True` are logged.
+
+Midpoint compensation remains available for ablation:
+
+```text
+lambda_D_mid = 0.5 * (-c/b + a/(-c))
+lambda_I_mid = 0.5 * (-c/a + b/(-c))
+```
+
+It grows like `a/(2|c|)` and `b/(2|c|)` when `c` is slightly negative, so it is
+much more sensitive near orthogonality. The lower-bound rule stays small in that
+regime.
+
 For `c >= 0` or numerically orthogonal gradients, both lambdas are zero and the
-joint direction is used. For exact or numerical opposition
-(`c < 0` and `c^2 ~= a b`), no linear direction can strictly decrease both
-objectives; the implementation emits an `opposed=True` diagnostic and uses a
-zero BGC direction instead of arbitrarily favoring one objective.
+joint direction is used. For exact/numerical opposition, no finite linear
+compensation can make both objectives strictly decrease; the implementation
+records `opposed=True` and skips the BGC update. Non-finite raw gradients and
+non-finite combined directions are also detected and skipped.
 
 The guarantee is first-order only. Adam preconditioning, momentum, weight decay,
 and finite step sizes can change the actual update direction. The training code
@@ -109,7 +153,7 @@ It:
 - retains the graph for the first objective and frees it after the second;
 - accumulates raw `g_D` and `g_I` separately across microbatches;
 - combines them exactly once per logical batch;
-- implements a DDP all-reduce path before combining; multi-GPU execution was not available for runtime validation;
+- all-reduces raw `g_D` and `g_I` before computing lambda; validated with a two-process Gloo simulation against a single-process global batch;
 - supports AMP gradient scaling and unscales logged statistics;
 - writes the final direction to `.grad` without performing an extra update;
 - can snapshot parameters on a configured frequency to log Adam's actual update
@@ -130,6 +174,9 @@ The default in `configs/loss/alphaflow.yaml` is:
 gradient_compensation:
   enabled: false
   mode: bgc
+  strategy: lower_bound
+  delta_d: 0.1
+  delta_i: 0.1
   eps: 1.0e-12
   conflict_tol: 1.0e-8
   collinear_tol: 1.0e-6
@@ -143,7 +190,8 @@ Experiment entries:
 - `alphaflow-meanflow-latentspace-B-2`: Baseline A
 - `alphaflow-sigmoid-latentspace-B-2`: Baseline B
 - `alphaflow-joint-latentspace-B-2`: Baseline C
-- `alphaflow-bgc-latentspace-B-2`: BGC
+- `alphaflow-bgc-latentspace-B-2`: BGC lower-bound strategy
+- `alphaflow-bgc-midpoint-latentspace-B-2`: midpoint ablation
 
 A single-device smoke launch after preparing `configs/env/user.yaml`:
 
@@ -185,44 +233,40 @@ Training logs include:
 - `Loss/train_BGC/gi_dot_dtotal`
 - `Loss/train_BGC/conflict`
 - `Loss/train_BGC/opposed`
+- `Loss/train_BGC/coefficients_feasible`
+- `Loss/train_BGC/nonfinite`
+- `Loss/train_BGC/update_skipped`
 - `Loss/train_BGC_Adam/gd_dot_delta_theta`
 - `Loss/train_BGC_Adam/gi_dot_delta_theta`
+- `Loss/train_BGC_Adam/both_negative`
+- `Loss/train_BGC_Adam/both_negative_rate`
+- `Loss/train_BGC_Adam/monitored_updates`
 
 ## 6. Verification performed
 
-The focused test suite was run with CPU PyTorch 2.15:
+Current automated verification:
 
 ```text
-10 passed
+25 focused BGC unit tests passed
+1 two-process Gloo DDP simulation passed
 ```
 
-It covers positive, orthogonal, conflicting, exactly opposed, zero, and random
-multi-tensor gradients; feasible interval midpoints; simultaneous one-step
-descent; microbatch accumulation; AMP scaling and metric unscaling; a single
-finalize per logical batch; and actual Adam update projections.
+The tests cover same-direction, orthogonal, slightly conflicting, strongly
+conflicting, exactly opposed, near-zero, both-near-zero, extremely large finite,
+and non-finite gradients; midpoint versus lower-bound coefficients; feasible
+interval checks; finite update guards; AMP and explicit loss-scale unscaling;
+multi-microbatch accumulation; Adam update projections; and two-rank all-reduce
+ordering.
 
-A deterministic synthetic benchmark is provided at
-`scripts/bgc_synthetic_benchmark.py`. Its recorded run used 250 Adam steps and
-learning rate `0.05`. Final values were:
-
-```text
-            mode          L_D          L_I        cos     theta0     theta1
-  original_total     0.640001     1.359999  -1.000000   0.600000   0.800001
-       direction     0.000000     4.000000   0.447214   1.000000   0.000000
-       interval     8.500001     0.000000   0.360992  -1.000000   1.000000
-           joint     0.640001     1.359999  -1.000000   0.600000   0.800001
-             bgc     0.418145     1.632687  -1.000000   0.719947   0.722891
-```
-
-These numbers only validate the local optimization machinery. They are not FID,
-FDD, image quality, or alpha-Flow performance results.
+No model training was run in this review round. The synthetic benchmark script
+has been updated for four modes (`original_total`, `joint`, `bgc_midpoint`,
+`bgc_lower_bound`) but was intentionally not executed.
 
 ## 7. Not yet executed
 
-The full ImageNet-1K experiment was not run in this environment because it
-requires the official Conda dependency stack, ImageNet/VAE-latent preprocessing,
-the `sd_vae_ft_ema.pt` checkpoint, and substantially more GPU time than the
-available 8 GiB laptop GPU. No FID/FDD/FCD numbers are claimed.
+The full ImageNet-1K experiment was not run. Per instruction, this round also
+did not run any small model training. No optimizer-trajectory, FID/FDD/FCD,
+or image-quality results are claimed from this review.
 
 The second-stage vector compensation extension is intentionally not enabled.
 The first-stage scalar BGC path remains independently reproducible.
@@ -235,6 +279,6 @@ The first-stage scalar BGC path remains independently reproducible.
   requires two backward traversals and approximately twice the gradient memory.
 - Exact opposition has no strict simultaneous linear descent direction; the
   implementation records and skips that compensated direction.
-- The DDP path is implemented but was not runtime-validated on multiple GPUs; FSDP requires further validation.
+- DDP is validated by CPU/Gloo process simulation, not physical multi-GPU execution; FSDP remains unsupported for BGC.
 - Improved one-step descent does not imply better FID at every NFE. That must be
   measured with matched image experiments.

@@ -1,19 +1,21 @@
 """Conflict-aware gradient combination for two shared-parameter objectives.
 
-The module deliberately performs only first-order autograd.  It computes the
-two gradients at the current parameter state, combines them into one update
-direction, and leaves the optimizer itself unchanged.
+The module performs only first-order autograd.  It computes both gradients at
+the current parameter state, combines them into one update direction, and
+leaves the optimizer itself unchanged.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import math
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
 import torch
 
 CompensationMode = Literal["direction", "interval", "joint", "bgc"]
+CompensationStrategy = Literal["midpoint", "lower_bound"]
 
 
 @dataclass
@@ -28,12 +30,10 @@ class GradientStatistics:
     total_dot_interval: torch.Tensor
     conflict: bool
     opposed: bool
-
-
-def _zero_scalar(reference: torch.Tensor | None, dtype: torch.dtype) -> torch.Tensor:
-    if reference is None:
-        return torch.zeros((), dtype=dtype)
-    return torch.zeros((), dtype=dtype, device=reference.device)
+    nonfinite: bool
+    coefficients_feasible: bool
+    update_skipped: bool
+    strategy: str
 
 
 def _iter_gradient_pairs(
@@ -48,32 +48,97 @@ def _iter_gradient_pairs(
     yield from zip(grad_direction, grad_interval)
 
 
-def _working_dtype(
+def _reference_tensor(
     grad_direction: Sequence[torch.Tensor | None],
     grad_interval: Sequence[torch.Tensor | None],
-) -> torch.dtype:
-    for grad in (*grad_direction, *grad_interval):
-        if grad is not None and grad.dtype == torch.float64:
-            return torch.float64
-    return torch.float32
+) -> torch.Tensor | None:
+    return next((grad for grad in (*grad_direction, *grad_interval) if grad is not None), None)
+
+
+def _zero_scalar(reference: torch.Tensor | None) -> torch.Tensor:
+    if reference is None:
+        return torch.zeros((), dtype=torch.float64)
+    return torch.zeros((), dtype=torch.float64, device=reference.device)
+
+
+def _has_nonfinite_gradient(
+    grad_direction: Sequence[torch.Tensor | None],
+    grad_interval: Sequence[torch.Tensor | None],
+) -> bool:
+    return any(
+        grad is not None and not bool(torch.isfinite(grad).all())
+        for grad in (*grad_direction, *grad_interval)
+    )
+
+
+def _zero_statistics(
+    reference: torch.Tensor | None,
+    *,
+    strategy: str,
+    conflict: bool,
+    opposed: bool,
+    nonfinite: bool,
+    coefficients_feasible: bool,
+    update_skipped: bool,
+    dot: torch.Tensor | None = None,
+    norm_direction: torch.Tensor | None = None,
+    norm_interval: torch.Tensor | None = None,
+    cosine: torch.Tensor | None = None,
+) -> GradientStatistics:
+    zero = _zero_scalar(reference)
+    return GradientStatistics(
+        dot=zero.clone() if dot is None else dot,
+        norm_direction=zero.clone() if norm_direction is None else norm_direction,
+        norm_interval=zero.clone() if norm_interval is None else norm_interval,
+        cosine=zero.clone() if cosine is None else cosine,
+        lambda_direction=zero.clone(),
+        lambda_interval=zero.clone(),
+        total_dot_direction=zero.clone(),
+        total_dot_interval=zero.clone(),
+        conflict=conflict,
+        opposed=opposed,
+        nonfinite=nonfinite,
+        coefficients_feasible=coefficients_feasible,
+        update_skipped=update_skipped,
+        strategy=strategy,
+    )
 
 
 def compute_gradient_statistics(
     grad_direction: Sequence[torch.Tensor | None],
     grad_interval: Sequence[torch.Tensor | None],
     *,
+    strategy: CompensationStrategy = "lower_bound",
+    delta_d: float = 0.1,
+    delta_i: float = 0.1,
     eps: float = 1e-12,
     conflict_tol: float = 1e-8,
     collinear_tol: float = 1e-6,
 ) -> GradientStatistics:
-    """Compute scalar BGC quantities without materializing flattened copies."""
+    """Compute scalar BGC quantities without materializing flattened copies.
 
-    dtype = _working_dtype(grad_direction, grad_interval)
-    reference = next(
-        (grad for grad in (*grad_direction, *grad_interval) if grad is not None),
-        None,
-    )
-    zero = _zero_scalar(reference, dtype)
+    Accumulation is performed in float64 so logging dot products and norms do
+    not overflow merely because a finite gradient is large in float32.
+    """
+
+    if strategy not in ("midpoint", "lower_bound"):
+        raise ValueError(f"Unknown compensation strategy: {strategy!r}")
+    if strategy == "lower_bound" and (delta_d <= 0.0 or delta_i <= 0.0):
+        raise ValueError("delta_d and delta_i must be positive for the lower_bound strategy.")
+
+    reference = _reference_tensor(grad_direction, grad_interval)
+    if _has_nonfinite_gradient(grad_direction, grad_interval):
+        return _zero_statistics(
+            reference,
+            strategy=strategy,
+            conflict=False,
+            opposed=False,
+            nonfinite=True,
+            coefficients_feasible=False,
+            update_skipped=True,
+        )
+
+    zero = _zero_scalar(reference)
     a = zero.clone()
     b = zero.clone()
     c = zero.clone()
@@ -81,36 +146,96 @@ def compute_gradient_statistics(
     for direction, interval in _iter_gradient_pairs(grad_direction, grad_interval):
         if direction is None and interval is None:
             continue
-        direction_f = direction.to(dtype) if direction is not None else torch.zeros_like(interval, dtype=dtype)
-        interval_f = interval.to(dtype) if interval is not None else torch.zeros_like(direction, dtype=dtype)
-        a = a + direction_f.square().sum()
-        b = b + interval_f.square().sum()
-        c = c + (direction_f * interval_f).sum()
+        direction64 = direction.to(torch.float64) if direction is not None else torch.zeros_like(interval, dtype=torch.float64)
+        interval64 = interval.to(torch.float64) if interval is not None else torch.zeros_like(direction, dtype=torch.float64)
+        a = a + direction64.square().sum()
+        b = b + interval64.square().sum()
+        c = c + (direction64 * interval64).sum()
 
     norm_direction = a.sqrt()
     norm_interval = b.sqrt()
     gradient_product = norm_direction * norm_interval
-    cosine = c / (gradient_product + eps)
-    conflict = bool(c < -conflict_tol * gradient_product)
+    cosine = (c / (gradient_product + eps)).clamp(min=-1.0, max=1.0)
 
     if gradient_product <= eps:
-        conflict = False
-        opposed = False
-        lambda_direction = zero.clone()
-        lambda_interval = zero.clone()
-    elif conflict:
-        normalized_sq = c.square() / (a * b + eps)
-        opposed = bool(normalized_sq >= 1.0 - collinear_tol)
-        if opposed:
-            lambda_direction = zero.clone()
-            lambda_interval = zero.clone()
-        else:
-            lambda_direction = 0.5 * (-c / b + a / (-c))
-            lambda_interval = 0.5 * (-c / a + b / (-c))
+        return _zero_statistics(
+            reference,
+            strategy=strategy,
+            conflict=False,
+            opposed=False,
+            nonfinite=False,
+            coefficients_feasible=True,
+            update_skipped=False,
+            dot=c,
+            norm_direction=norm_direction,
+            norm_interval=norm_interval,
+            cosine=cosine,
+        )
+
+    conflict = bool(c < -conflict_tol * gradient_product)
+    if not conflict:
+        return _zero_statistics(
+            reference,
+            strategy=strategy,
+            conflict=False,
+            opposed=False,
+            nonfinite=False,
+            coefficients_feasible=True,
+            update_skipped=False,
+            dot=c,
+            norm_direction=norm_direction,
+            norm_interval=norm_interval,
+            cosine=cosine,
+        )
+
+    opposed = bool(cosine.abs() >= 1.0 - collinear_tol)
+    if opposed:
+        return _zero_statistics(
+            reference,
+            strategy=strategy,
+            conflict=True,
+            opposed=True,
+            nonfinite=False,
+            coefficients_feasible=False,
+            update_skipped=True,
+            dot=c,
+            norm_direction=norm_direction,
+            norm_interval=norm_interval,
+            cosine=cosine,
+        )
+
+    lower_direction = -c / b
+    upper_direction = a / (-c)
+    lower_interval = -c / a
+    upper_interval = b / (-c)
+
+    if strategy == "midpoint":
+        lambda_direction = 0.5 * (lower_direction + upper_direction)
+        lambda_interval = 0.5 * (lower_interval + upper_interval)
     else:
-        opposed = False
-        lambda_direction = zero.clone()
-        lambda_interval = zero.clone()
+        lambda_direction = lower_direction * (1.0 + delta_d)
+        lambda_interval = lower_interval * (1.0 + delta_i)
+
+    feasible = bool(
+        torch.isfinite(lambda_direction)
+        and torch.isfinite(lambda_interval)
+        and lower_direction < lambda_direction < upper_direction
+        and lower_interval < lambda_interval < upper_interval
+    )
+    if not feasible:
+        return _zero_statistics(
+            reference,
+            strategy=strategy,
+            conflict=True,
+            opposed=False,
+            nonfinite=False,
+            coefficients_feasible=False,
+            update_skipped=True,
+            dot=c,
+            norm_direction=norm_direction,
+            norm_interval=norm_interval,
+            cosine=cosine,
+        )
 
     return GradientStatistics(
         dot=c,
@@ -121,8 +246,12 @@ def compute_gradient_statistics(
         lambda_interval=lambda_interval,
         total_dot_direction=zero.clone(),
         total_dot_interval=zero.clone(),
-        conflict=conflict,
-        opposed=opposed,
+        conflict=True,
+        opposed=False,
+        nonfinite=False,
+        coefficients_feasible=True,
+        update_skipped=False,
+        strategy=strategy,
     )
 
 
@@ -133,7 +262,8 @@ def _combine_pair(
     mode: CompensationMode,
     lambda_direction: torch.Tensor,
     lambda_interval: torch.Tensor,
-    opposed: bool,
+    skip_bgc: bool,
+    nonfinite: bool,
 ) -> torch.Tensor | None:
     if direction is None and interval is None:
         return None
@@ -141,6 +271,8 @@ def _combine_pair(
         direction = torch.zeros_like(interval)
     if interval is None:
         interval = torch.zeros_like(direction)
+    if nonfinite:
+        return torch.zeros_like(direction)
 
     if mode == "direction":
         return direction
@@ -149,7 +281,7 @@ def _combine_pair(
     if mode == "joint":
         return 0.5 * (direction + interval)
     if mode == "bgc":
-        if opposed:
+        if skip_bgc:
             return torch.zeros_like(direction)
         direction_update = direction + lambda_direction.to(direction.dtype) * interval
         interval_update = interval + lambda_interval.to(interval.dtype) * direction
@@ -162,6 +294,9 @@ def combine_gradients(
     grad_interval: Sequence[torch.Tensor | None],
     *,
     mode: CompensationMode = "bgc",
+    strategy: CompensationStrategy = "lower_bound",
+    delta_d: float = 0.1,
+    delta_i: float = 0.1,
     eps: float = 1e-12,
     conflict_tol: float = 1e-8,
     collinear_tol: float = 1e-6,
@@ -171,10 +306,14 @@ def combine_gradients(
     stats = compute_gradient_statistics(
         grad_direction,
         grad_interval,
+        strategy=strategy,
+        delta_d=delta_d,
+        delta_i=delta_i,
         eps=eps,
         conflict_tol=conflict_tol,
         collinear_tol=collinear_tol,
     )
+    skip_bgc = stats.update_skipped
     combined = [
         _combine_pair(
             direction,
@@ -182,21 +321,30 @@ def combine_gradients(
             mode=mode,
             lambda_direction=stats.lambda_direction,
             lambda_interval=stats.lambda_interval,
-            opposed=stats.opposed,
+            skip_bgc=skip_bgc,
+            nonfinite=stats.nonfinite,
         )
         for direction, interval in _iter_gradient_pairs(grad_direction, grad_interval)
     ]
+
+    if any(total is not None and not bool(torch.isfinite(total).all()) for total in combined):
+        combined = [None if total is None else torch.zeros_like(total) for total in combined]
+        stats.nonfinite = True
+        stats.update_skipped = True
+        stats.coefficients_feasible = False
+        stats.lambda_direction = stats.lambda_direction.new_zeros(())
+        stats.lambda_interval = stats.lambda_interval.new_zeros(())
 
     total_dot_direction = stats.dot.new_zeros(())
     total_dot_interval = stats.dot.new_zeros(())
     for direction, interval, total in zip(grad_direction, grad_interval, combined):
         if total is None:
             continue
-        total_f = total.to(stats.dot.dtype)
+        total64 = total.to(torch.float64)
         if direction is not None:
-            total_dot_direction = total_dot_direction + (direction.to(stats.dot.dtype) * total_f).sum()
+            total_dot_direction = total_dot_direction + (direction.to(torch.float64) * total64).sum()
         if interval is not None:
-            total_dot_interval = total_dot_interval + (interval.to(stats.dot.dtype) * total_f).sum()
+            total_dot_interval = total_dot_interval + (interval.to(torch.float64) * total64).sum()
 
     stats.total_dot_direction = total_dot_direction
     stats.total_dot_interval = total_dot_interval
@@ -214,6 +362,29 @@ def _unscale_statistics(stats: GradientStatistics, scale_squared: float) -> Grad
     return stats
 
 
+class AdamUpdateMonitor:
+    """Track whether Adam's actual parameter update descends both objectives."""
+
+    def __init__(self):
+        self.monitored_updates = 0
+        self.both_negative_updates = 0
+
+    def update(self, projections: Mapping[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+        gd_projection = projections["gd_dot_delta_theta"]
+        gi_projection = projections["gi_dot_delta_theta"]
+        both_negative = bool((gd_projection < 0) & (gi_projection < 0))
+        self.monitored_updates += 1
+        self.both_negative_updates += int(both_negative)
+        device = gd_projection.device
+        return {
+            "both_negative": torch.as_tensor(float(both_negative), device=device),
+            "both_negative_rate": torch.as_tensor(
+                self.both_negative_updates / self.monitored_updates, device=device
+            ),
+            "monitored_updates": torch.as_tensor(float(self.monitored_updates), device=device),
+        }
+
+
 class GradientCompensationAccumulator:
     """Accumulate raw g_D/g_I over microbatches, then combine them once."""
 
@@ -224,6 +395,8 @@ class GradientCompensationAccumulator:
         self.grad_direction: list[torch.Tensor | None] = [None] * len(self.parameters)
         self.grad_interval: list[torch.Tensor | None] = [None] * len(self.parameters)
         self._gradient_scale = 1.0
+        self._amp_scale: float | None = None
+        self._loss_scale: float | None = None
         self._finalized = False
         self.last_statistics: GradientStatistics | None = None
 
@@ -254,8 +427,19 @@ class GradientCompensationAccumulator:
             raise RuntimeError("Cannot accumulate after finalize(); create a new accumulator per optimizer step.")
         if not loss_direction.requires_grad or not loss_interval.requires_grad:
             raise ValueError("Both objectives must require gradients.")
+        if scale <= 0.0:
+            raise ValueError(f"scale must be positive, got {scale}.")
 
-        self._gradient_scale = float(grad_scaler.get_scale()) if grad_scaler is not None else 1.0
+        amp_scale = float(grad_scaler.get_scale()) if grad_scaler is not None else 1.0
+        if self._amp_scale is None:
+            self._amp_scale = amp_scale
+        elif not math.isclose(self._amp_scale, amp_scale, rel_tol=0.0, abs_tol=1e-12):
+            raise ValueError("AMP scale changed between microbatches; finalize before changing it.")
+        if self._loss_scale is None:
+            self._loss_scale = float(scale)
+        elif not math.isclose(self._loss_scale, float(scale), rel_tol=0.0, abs_tol=1e-12):
+            raise ValueError("Loss scale changed between microbatches; use one scale per logical batch.")
+        self._gradient_scale = self._amp_scale * self._loss_scale
         direction_objective = grad_scaler.scale(loss_direction * scale) if grad_scaler is not None else loss_direction * scale
         interval_objective = grad_scaler.scale(loss_interval * scale) if grad_scaler is not None else loss_interval * scale
 
@@ -300,6 +484,9 @@ class GradientCompensationAccumulator:
         self,
         *,
         mode: CompensationMode = "bgc",
+        strategy: CompensationStrategy = "lower_bound",
+        delta_d: float = 0.1,
+        delta_i: float = 0.1,
         eps: float = 1e-12,
         conflict_tol: float = 1e-8,
         collinear_tol: float = 1e-6,
@@ -314,20 +501,25 @@ class GradientCompensationAccumulator:
             self.grad_direction,
             self.grad_interval,
             mode=mode,
+            strategy=strategy,
+            delta_d=delta_d,
+            delta_i=delta_i,
             eps=eps,
             conflict_tol=conflict_tol,
             collinear_tol=collinear_tol,
         )
         stats = _unscale_statistics(stats, self._gradient_scale**2)
 
-        for parameter, gradient in zip(self.parameters, combined):
-            if gradient is None:
-                continue
-            gradient = gradient.detach()
-            if parameter.grad is None:
-                parameter.grad = gradient
-            else:
-                parameter.grad.add_(gradient)
+        should_skip = stats.nonfinite or (mode == "bgc" and stats.update_skipped)
+        if not should_skip:
+            for parameter, gradient in zip(self.parameters, combined):
+                if gradient is None:
+                    continue
+                gradient = gradient.detach()
+                if parameter.grad is None:
+                    parameter.grad = gradient
+                else:
+                    parameter.grad.add_(gradient)
 
         self.last_statistics = stats
         self._finalized = True
@@ -352,12 +544,12 @@ class GradientCompensationAccumulator:
         ):
             delta = parameter.detach() - before
             if direction_grad is not None:
-                value = (direction_grad.detach() * delta).sum()
+                value = (direction_grad.detach().to(torch.float64) * delta.to(torch.float64)).sum()
                 direction_projection = value if direction_projection is None else direction_projection + value
             if interval_grad is not None:
-                value = (interval_grad.detach() * delta).sum()
+                value = (interval_grad.detach().to(torch.float64) * delta.to(torch.float64)).sum()
                 interval_projection = value if interval_projection is None else interval_projection + value
-        zero = torch.zeros((), device=self.parameters[0].device, dtype=torch.float32)
+        zero = torch.zeros((), device=self.parameters[0].device, dtype=torch.float64)
         scale_squared = self._gradient_scale**2
         return {
             "gd_dot_delta_theta": (direction_projection / scale_squared) if direction_projection is not None else zero,

@@ -22,7 +22,7 @@ from src.utils.autoencoder_utils import compute_autoencoder_stats
 from src.metrics import metric_main
 from src.inference import sample
 from src.training import network_utils
-from src.training.gradient_compensation import GradientCompensationAccumulator
+from src.training.gradient_compensation import AdamUpdateMonitor, GradientCompensationAccumulator
 from src.data import Data, construct_full_cond_from_batch, construct_inputs_from_batch, get_dp_data_subset
 from src.structs import Nets, Optimizers, ResumeConfig, LossPhase
 from src.data.utils import inf_loop_dataloader
@@ -69,6 +69,7 @@ def train(cfg: DictConfig):
     tick_stats = logging_utils.TickStats.init_from_training_stats(stats)
     maintenance_time = tick_stats.start_time - stats.start_time
     has_tick_just_started = True
+    bgc_update_monitor = AdamUpdateMonitor()
 
     if cfg.profiling.enabled and (dist.is_main_process() or cfg.profiling.trace_all_ranks):
         profiler = misc.init_profiler(cfg.profiling.logs_dir)
@@ -152,13 +153,6 @@ def train(cfg: DictConfig):
             net_grad_log_dict = maybe_clean_grad_(cfg.training.grad_nan_to_num, nets.net)
             grad_norm_log_dict = maybe_grad_clip_(cfg.model.grad_clip, nets.net)
 
-        # Measure the actual optimizer update (including Adam preconditioning
-        # and weight decay) against the two raw objective gradients.
-        if bgc_step_info is not None and bgc_step_info[1] is not None:
-            accumulator, parameter_snapshot = bgc_step_info
-            for metric_name, metric_value in accumulator.compute_update_projections(parameter_snapshot).items():
-                loss_means[f'BGC_Adam/{metric_name}'] = metric_value.detach()
-
         # Logging the parameter and latent statistics.
         if should_log_param_stats:
             misc.free_memory() # summon_full_params can be very expensive. We should be as lean as possible.
@@ -177,6 +171,17 @@ def train(cfg: DictConfig):
             else:
                 optimizers.grad_scaler.step(optimizers.optimizer)
                 optimizers.grad_scaler.update()
+
+        # Measure the actual optimizer update AFTER optimizer.step().  This
+        # includes Adam momentum/preconditioning, weight decay, and clipping.
+        if bgc_step_info is not None and bgc_step_info[1] is not None:
+            accumulator, parameter_snapshot = bgc_step_info
+            projections = accumulator.compute_update_projections(parameter_snapshot)
+            for metric_name, metric_value in projections.items():
+                loss_means[f'BGC_Adam/{metric_name}'] = metric_value.detach()
+
+            for metric_name, metric_value in bgc_update_monitor.update(projections).items():
+                loss_means[f'BGC_Adam/{metric_name}'] = metric_value.detach()
 
         # LR scheduler steps.
         with torch.profiler.record_function('lr_scheduler_step'):
@@ -540,6 +545,9 @@ def compute_gradients(cfg, net_dp, data: Data, stats, loss_fn, grad_scaler, devi
         parameter_snapshot = gc_accumulator.snapshot_parameters() if should_monitor_update else None
         gc_stats = gc_accumulator.finalize(
             mode=gc_cfg.get('mode', 'bgc'),
+            strategy=gc_cfg.get('strategy', 'lower_bound'),
+            delta_d=float(gc_cfg.get('delta_d', 0.1)),
+            delta_i=float(gc_cfg.get('delta_i', 0.1)),
             eps=float(gc_cfg.get('eps', 1e-12)),
             conflict_tol=float(gc_cfg.get('conflict_tol', 1e-8)),
             collinear_tol=float(gc_cfg.get('collinear_tol', 1e-6)),
@@ -556,6 +564,9 @@ def compute_gradients(cfg, net_dp, data: Data, stats, loss_fn, grad_scaler, devi
             'gi_dot_dtotal': gc_stats.total_dot_interval,
             'conflict': torch.as_tensor(float(gc_stats.conflict), device=gc_stats.dot.device),
             'opposed': torch.as_tensor(float(gc_stats.opposed), device=gc_stats.dot.device),
+            'coefficients_feasible': torch.as_tensor(float(gc_stats.coefficients_feasible), device=gc_stats.dot.device),
+            'nonfinite': torch.as_tensor(float(gc_stats.nonfinite), device=gc_stats.dot.device),
+            'update_skipped': torch.as_tensor(float(gc_stats.update_skipped), device=gc_stats.dot.device),
         }
         for metric_name, metric_value in bgc_metrics.items():
             losses_log_dict[f'BGC/{metric_name}'].append(metric_value.detach().reshape(1))

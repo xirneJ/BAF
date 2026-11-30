@@ -114,9 +114,12 @@ schedule, optimizer, and inference path intact. The exact TFM/TC mapping,
 compensation equations, launch commands, logs, verification results, and current
 limitations are documented in [docs/BGC.md](docs/BGC.md).
 
-Quick focused verification:
+Second-round mathematical and engineering review:
+[docs/BGC_REVIEW_ROUND2.md](docs/BGC_REVIEW_ROUND2.md).
+
+Focused verification (no model training):
 
 ```bash
 python -m pytest tests/test_gradient_compensation.py -q
-python scripts/bgc_synthetic_benchmark.py
+python -m pytest tests/test_gradient_compensation_distributed.py -q
 ```
