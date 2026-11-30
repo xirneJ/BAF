@@ -52,7 +52,6 @@ OVERRIDES=(
     "wandb.enabled=false"
     "training.freqs.metrics=null"
     "training.freqs.metrics_rare=null"
-    "training.freqs.metrics_final=[]"
     "training.freqs.save_samples=null"
     "training.freqs.loss_per_sigma=null"
     "training.freqs.loss_val=null"
