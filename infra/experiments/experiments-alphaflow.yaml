@@ -163,3 +163,18 @@ alphaflow-sigmoid-latentspace-XL-2-cfg-training:
   _inherit_: alphaflow-latentspace-XL-2-cfg-training
   overrides:
     loss: {ratio_fm: {scheduler: constant, initial_value: 0.5}, alpha: {scheduler: sigmoid, initial_value: 1.0, end_value: 0, change_init_steps: 600000, change_end_steps: 1000000, clamp_value: 0.005, gamma: 25.0}, clamp_utgt: 4.0}
+
+# Bidirectional gradient compensation ablations.
+# Use the existing MeanFlow and alpha-Flow entries above as Baselines A and B.
+# DDP is required for multi-GPU BGC; single-device runs may override strategy=null.
+alphaflow-joint-latentspace-B-2:
+  _inherit_: alphaflow-sigmoid-latentspace-B-2
+  overrides:
+    loss: {gradient_compensation: {enabled: true, mode: joint}}
+    training: {dp: {strategy: ddp}}
+
+alphaflow-bgc-latentspace-B-2:
+  _inherit_: alphaflow-sigmoid-latentspace-B-2
+  overrides:
+    loss: {gradient_compensation: {enabled: true, mode: bgc}}
+    training: {dp: {strategy: ddp}}

@@ -359,6 +359,8 @@ class AutoEncoderLoss(EDMLoss):
 #----------------------------------------------------------------------------
 
 class AlphaFlowLoss(RecFlowLoss):
+    supports_gradient_compensation = True
+
     @beartype
     def sample_timestep(self, sampling_cfg: EasyDict, cur_step: int, batch_size: int, device: torch.device, upper_truncated: Optional[float] = None) -> torch.Tensor:
         if sampling_cfg.timestep_distrib_type == "logit_norm":
@@ -599,11 +601,24 @@ class AlphaFlowLoss(RecFlowLoss):
         loss_tcc = (2 * (velocity_cfg - mean_velocity) * pred_mean_velocity).flatten(1).mean(1) # [b]
         loss_tfm_plus_tcc = loss_tfm + loss_tcc # [b]
 
+        # The official MeanFlow/alpha-Flow decomposition is
+        #   L_total = L_TFM + L_TC + C,
+        # where C does not depend on the online network parameters.  TFM is the
+        # instantaneous trajectory-direction objective and TC is the interval
+        # consistency objective.  Use the same detached adaptive weight for both
+        # terms so their sum has exactly the gradient of the original weighted
+        # alpha-Flow objective while preserving the alpha curriculum.
+        objective_weight = weight.detach() # [b]
+        direction_consistency = objective_weight * loss_tfm # [b]
+        interval_consistency = objective_weight * loss_tcc # [b]
+
         loss_dict = misc.filter_nones(EasyDict(
             total                      = loss, # [b]
             trajectory_FM              = loss_tfm, # [b]
             trajectory_consistency     = loss_tcc, # [b]
             trajectory_sum             = loss_tfm_plus_tcc, # [b]
+            direction_consistency      = direction_consistency, # [b]
+            interval_consistency       = interval_consistency, # [b]
             ))
         return loss_dict
 

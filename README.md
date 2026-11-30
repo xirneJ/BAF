@@ -105,3 +105,18 @@ A full list of possible arguments for the launch script can be found in `./confi
 
 
 
+
+## Bidirectional gradient compensation
+
+This branch adds a two-objective BGC training mode on top of the released
+alpha-Flow objective while keeping the original DiT, noise/time sampling, alpha
+schedule, optimizer, and inference path intact. The exact TFM/TC mapping,
+compensation equations, launch commands, logs, verification results, and current
+limitations are documented in [docs/BGC.md](docs/BGC.md).
+
+Quick focused verification:
+
+```bash
+python -m pytest tests/test_gradient_compensation.py -q
+python scripts/bgc_synthetic_benchmark.py
+```

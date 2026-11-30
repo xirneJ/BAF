@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Local training artifacts and datasets. Keep small reproducible reports under runs/.
+/experiments/
+/snapshots/
+/data/
+/wandb/

@@ -56,3 +56,15 @@ cfg_params: # Cfg training params
 max_steps: ${training.max_steps}
 
 clamp_utgt: 4.0
+
+# Bidirectional gradient compensation (BGC). Disabled by default so all official
+# experiments remain bit-for-bit equivalent to the original objective.
+gradient_compensation:
+  enabled: false
+  mode: bgc # One of: bgc, joint, direction, interval
+  eps: 1.0e-12
+  conflict_tol: 1.0e-8 # Relative cosine threshold used to treat gradients as orthogonal.
+  collinear_tol: 1.0e-6 # Detect the no-strict-descent exactly-opposed case.
+  sync_ddp: true
+  monitor_actual_update: true
+  actual_update_freq: 100 # Copy parameters only on these steps to measure Adam's real update.

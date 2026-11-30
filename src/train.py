@@ -22,6 +22,7 @@ from src.utils.autoencoder_utils import compute_autoencoder_stats
 from src.metrics import metric_main
 from src.inference import sample
 from src.training import network_utils
+from src.training.gradient_compensation import GradientCompensationAccumulator
 from src.data import Data, construct_full_cond_from_batch, construct_inputs_from_batch, get_dp_data_subset
 from src.structs import Nets, Optimizers, ResumeConfig, LossPhase
 from src.data.utils import inf_loop_dataloader
@@ -126,10 +127,10 @@ def train(cfg: DictConfig):
             phase = LossPhase.GenAndDiscr if should_do_GD_step else LossPhase.Gen
             if cfg.loss.get('dec_lipschitz_reg') and cfg.loss.dec_lipschitz_reg.r1_weight > 0 and stats.cur_step % cfg.loss.dec_lipschitz_reg.r1_freq == 0:
                 with misc.disable_grad(misc.unwrap_module(nets.net).get_encoder_parameters()):
-                    losses_r1_reg, _num_samples_processed = compute_gradients(cfg, nets.net, data, stats, loss_fn, optimizers.grad_scaler, device, phase=LossPhase.GenLipReg, prevent_ddp_sync=True)
+                    losses_r1_reg, _num_samples_processed, _ = compute_gradients(cfg, nets.net, data, stats, loss_fn, optimizers.grad_scaler, device, phase=LossPhase.GenLipReg, prevent_ddp_sync=True)
             else:
                 losses_r1_reg = None
-            losses, num_samples_processed = compute_gradients(cfg, nets.net, data, stats, loss_fn, optimizers.grad_scaler, device, phase=phase)
+            losses, num_samples_processed, bgc_step_info = compute_gradients(cfg, nets.net, data, stats, loss_fn, optimizers.grad_scaler, device, phase=phase)
             if losses_r1_reg is not None:
                 for loss_key, loss_val in losses_r1_reg.items():
                     losses[loss_key] += loss_val
@@ -150,6 +151,13 @@ def train(cfg: DictConfig):
         with torch.profiler.record_function('clean_and_clip_grads'):
             net_grad_log_dict = maybe_clean_grad_(cfg.training.grad_nan_to_num, nets.net)
             grad_norm_log_dict = maybe_grad_clip_(cfg.model.grad_clip, nets.net)
+
+        # Measure the actual optimizer update (including Adam preconditioning
+        # and weight decay) against the two raw objective gradients.
+        if bgc_step_info is not None and bgc_step_info[1] is not None:
+            accumulator, parameter_snapshot = bgc_step_info
+            for metric_name, metric_value in accumulator.compute_update_projections(parameter_snapshot).items():
+                loss_means[f'BGC_Adam/{metric_name}'] = metric_value.detach()
 
         # Logging the parameter and latent statistics.
         if should_log_param_stats:
@@ -461,11 +469,25 @@ def update_ema(cfg: EasyDict, net, ema, stats, net_named_parameters: dict=None, 
 
 #----------------------------------------------------------------------------
 
-def compute_gradients(cfg, net_dp, data: Data, stats, loss_fn, grad_scaler, device, phase: LossPhase, prevent_ddp_sync: bool=False) -> tuple[dict[str, torch.Tensor], int]:
+def compute_gradients(cfg, net_dp, data: Data, stats, loss_fn, grad_scaler, device, phase: LossPhase, prevent_ddp_sync: bool=False) -> tuple[dict[str, torch.Tensor], int, tuple[GradientCompensationAccumulator, list[torch.Tensor] | None] | None]:
     losses_log_dict: dict[str, list] = defaultdict(list)
     num_accum_rounds_left = num_accum_rounds = data.batch_info.num_accum_rounds
     num_samples_processed = 0
     stream_names = set()
+
+    gc_cfg = cfg.loss.get('gradient_compensation')
+    use_gradient_compensation = bool(
+        gc_cfg is not None
+        and gc_cfg.get('enabled', False)
+        and getattr(loss_fn, 'supports_gradient_compensation', False)
+        and phase == LossPhase.Gen
+    )
+    if use_gradient_compensation and isinstance(net_dp, torch.distributed.fsdp.FullyShardedDataParallel):
+        raise NotImplementedError(
+            'Bidirectional gradient compensation currently supports single-device and DDP training. '
+            'Set training.dp.strategy=ddp (or null for one device); FSDP is not verified for two-gradient pass support.'
+        )
+    gc_accumulator = GradientCompensationAccumulator([p for p in net_dp.parameters() if p.requires_grad]) if use_gradient_compensation else None
 
     while True: # We'll decide along the way when to stop for the current iteration.
         with torch.profiler.record_function(f'data_fetch'):
@@ -487,9 +509,22 @@ def compute_gradients(cfg, net_dp, data: Data, stats, loss_fn, grad_scaler, devi
 
         # Now, we are safe to process the G loss.
         if phase.has_gen_update():
-            loss_G_total_cur = losses.total.mean() / num_accum_rounds # [1]
-            loss_G_total_cur = cfg.model.loss_scaling * (loss_G_total_cur if grad_scaler is None else grad_scaler.scale(loss_G_total_cur)) # [1]
-            loss_G_total_cur.backward()
+            if use_gradient_compensation:
+                assert 'direction_consistency' in losses and 'interval_consistency' in losses, (
+                    'AlphaFlowLoss must expose direction_consistency and interval_consistency for BGC.'
+                )
+                # Accumulate raw g_D and g_I separately.  Combining only after all
+                # microbatches makes the two gradients correspond to one logical batch.
+                gc_accumulator.accumulate(
+                    losses.direction_consistency.mean() / num_accum_rounds,
+                    losses.interval_consistency.mean() / num_accum_rounds,
+                    scale=cfg.model.loss_scaling,
+                    grad_scaler=grad_scaler,
+                )
+            else:
+                loss_G_total_cur = losses.total.mean() / num_accum_rounds # [1]
+                loss_G_total_cur = cfg.model.loss_scaling * (loss_G_total_cur if grad_scaler is None else grad_scaler.scale(loss_G_total_cur)) # [1]
+                loss_G_total_cur.backward()
 
         # Save the losses for logging.
         for loss_key, loss in losses.items():
@@ -498,7 +533,35 @@ def compute_gradients(cfg, net_dp, data: Data, stats, loss_fn, grad_scaler, devi
         if num_accum_rounds_left == 0:
             break
 
-    return losses_log_dict, num_samples_processed
+    bgc_step_info = None
+    if use_gradient_compensation and phase.has_gen_update():
+        monitor_freq = int(gc_cfg.get('actual_update_freq', 100))
+        should_monitor_update = bool(gc_cfg.get('monitor_actual_update', True)) and monitor_freq > 0 and stats.cur_step % monitor_freq == 0
+        parameter_snapshot = gc_accumulator.snapshot_parameters() if should_monitor_update else None
+        gc_stats = gc_accumulator.finalize(
+            mode=gc_cfg.get('mode', 'bgc'),
+            eps=float(gc_cfg.get('eps', 1e-12)),
+            conflict_tol=float(gc_cfg.get('conflict_tol', 1e-8)),
+            collinear_tol=float(gc_cfg.get('collinear_tol', 1e-6)),
+            sync_distributed=bool(gc_cfg.get('sync_ddp', True)),
+        )
+        bgc_metrics = {
+            'gd_dot_gi': gc_stats.dot,
+            'gradient_cosine': gc_stats.cosine,
+            'gd_norm': gc_stats.norm_direction,
+            'gi_norm': gc_stats.norm_interval,
+            'lambda_d': gc_stats.lambda_direction,
+            'lambda_i': gc_stats.lambda_interval,
+            'gd_dot_dtotal': gc_stats.total_dot_direction,
+            'gi_dot_dtotal': gc_stats.total_dot_interval,
+            'conflict': torch.as_tensor(float(gc_stats.conflict), device=gc_stats.dot.device),
+            'opposed': torch.as_tensor(float(gc_stats.opposed), device=gc_stats.dot.device),
+        }
+        for metric_name, metric_value in bgc_metrics.items():
+            losses_log_dict[f'BGC/{metric_name}'].append(metric_value.detach().reshape(1))
+        bgc_step_info = (gc_accumulator, parameter_snapshot)
+
+    return losses_log_dict, num_samples_processed, bgc_step_info
 
 #----------------------------------------------------------------------------
 
