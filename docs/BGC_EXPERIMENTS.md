@@ -80,30 +80,29 @@ python -c "import torch; print(torch.__version__, torch.cuda.device_count())"
 
 ### 1.2 `configs/env/user.yaml`
 
-```bash
-cp configs/env/user-example.yaml configs/env/user.yaml
-# 编辑并至少设置：project_path / folder_datasets_path / conda_init_bin_path / datasets_host
-# 建议顺便设置：cache_dir / dataset_stats_dir / latents_stats_dir / wandb_parent_dir
-```
-
 `project_path` 必须是**本仓库根目录的绝对路径**（实验目录、输出、snapshot 都挂在这里）。
 `configs/env/user.yaml` 已加入 `.gitignore`，创建它不会让 git 工作区变脏（启动器要求工作区干净）。
 
 **所有数据/缓存都必须放在项目根目录下**（`/env`、`/.cache`、`/data`、`/snapshots`、
-`/experiments`、`/wandb`、`/output` 已全部加入 `.gitignore`）。推荐把 `user.yaml` 写成：
+`/experiments`、`/wandb`、`/output` 已全部加入 `.gitignore`）。
 
-```yaml
-user: xyds25
-project_path: /home/xyds25/qiangchen/BAF
-folder_datasets_path: ${env.project_path}/data
-cache_dir: ${env.project_path}/.cache
-dataset_stats_dir: ${env.project_path}/data/stats
-latents_stats_dir: ${env.project_path}/data/latents-stats
-conda_env_dirname: env          # 配合项目根目录下的 env 软链 -> 你的 venv
-conda_init_bin_path: ~          # 当前训练链路未使用，可留空
-datasets_host: ~
-wandb_parent_dir: ${env.project_path}/wandb
+> ⚠️ 不要手写“精简版” `user.yaml`：配置里有 `env.max_experiment_id`、`env.wandb_env_args`
+> 等插值依赖，缺键会在 Hydra compose 阶段直接报 `InterpolationKeyError`。正确做法是从
+> `user-example.yaml` 复制后只改路径：
+
+```bash
+cp configs/env/user-example.yaml configs/env/user.yaml
+sed -i \
+  -e 's#^user: .*#user: xyds25#' \
+  -e 's#^project_path: .*#project_path: /home/xyds25/qiangchen/BAF#' \
+  -e 's#^conda_init_bin_path: .*#conda_init_bin_path: ~#' \
+  -e 's#^wandb_parent_dir: .*#wandb_parent_dir: ${env.project_path}/wandb#' \
+  configs/env/user.yaml
+cat configs/env/user.yaml
 ```
+
+（`folder_datasets_path` / `cache_dir` / `dataset_stats_dir` / `latents_stats_dir` 在
+`user-example.yaml` 里本来就默认落在 `${env.project_path}/...`，改完 `project_path` 即可。）
 
 对应目录布局（`data/`、`snapshots/`、`env` 等都会被 git 忽略）：
 
