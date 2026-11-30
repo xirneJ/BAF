@@ -36,6 +36,7 @@ NUM_GPUS="${4:-8}"
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
+export PYTHONPATH="${ROOT}${PYTHONPATH:+:${PYTHONPATH}}"
 
 OUT_ROOT="${OUT_ROOT:-${ROOT}/data/generate/bgc-eval}"
 GEN_BATCH="${GEN_BATCH:-32}"

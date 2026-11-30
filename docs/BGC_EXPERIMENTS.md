@@ -148,6 +148,7 @@ ln -sfn ../venv env && ls env/bin/python
   override：`+pre_extract_latents.cmd.kwargs.tmp_dir=/tmp`。也可以手动抽取，便于观察进度：
 
   ```bash
+  export PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}"
   torchrun --max-restarts=1 --nproc_per_node=1 scripts/data_scripts/extract_latents.py \
     alphaflow-256x256-b256-ditb2-sdvae-base-folder \
     dst=${folder_datasets_path}/imagenet_1x256x256_sd_vae_fixed \
@@ -177,6 +178,10 @@ ln -sfn ../venv env && ls env/bin/python
 ImageNet 参考特征统计每次评估时从 `dataset_stats_dir` 读取/计算（首次较慢，之后有缓存）。
 
 ### 1.5 快速自检（不训练）
+
+> 直接跑仓库里的 `scripts/*.py`、`infra/launch.py` 时，Python 的 `sys.path[0]` 是脚本所在目录，
+> 因此需要把仓库根目录加进 `PYTHONPATH`，否则会报 `ModuleNotFoundError: No module named 'src'`。
+> `scripts/bgc/run_arm.sh`、`eval_arm.sh` 已经内置该设置；手动执行其他脚本时先 `export PYTHONPATH=$PWD`。
 
 ```bash
 # 1) BGC 单元测试：应为 36 passed（35 个单测 + 1 个两进程 Gloo 测试）

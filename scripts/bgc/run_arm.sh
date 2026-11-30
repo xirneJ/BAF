@@ -42,6 +42,7 @@ shift 3
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
+export PYTHONPATH="${ROOT}${PYTHONPATH:+:${PYTHONPATH}}"
 
 PYTHON_BIN="${PYTHON_BIN:-python}"
 
