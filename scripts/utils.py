@@ -328,10 +328,10 @@ def get_s3_directory_files(s3_client, s3_path: str) -> list[str]:
     return contents
 
 def slow_check_if_s3_path_exists(s3_path) -> bool:
-    import boto3 # pylint: disable=import-outside-toplevel
-
     if not s3_path.startswith("s3://"):
         return os.path.exists(s3_path)
+
+    import boto3 # pylint: disable=import-outside-toplevel
 
     bucket_name, _, key = s3_path[5:].partition('/')
     s3 = boto3.client('s3')
