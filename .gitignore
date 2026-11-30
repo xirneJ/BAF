@@ -3,8 +3,12 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 
+# Local user settings (created from configs/env/user-example.yaml).
+/configs/env/user.yaml
+
 # Local training artifacts and datasets. Keep small reproducible reports under runs/.
 /experiments/
 /snapshots/
 /data/
 /wandb/
+/output/

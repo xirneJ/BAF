@@ -1,4 +1,5 @@
 import os
+import json
 import time
 import math
 import subprocess
@@ -430,6 +431,72 @@ def maybe_log_losses_and_grads(cfg: EasyDict, stats: TrainingStats, loss_means_p
     loss_log_fn = wandb_log_with_stats if cfg.wandb.distributed else wandb_log_with_stats0
     log_dict = {**loss_dict, **net_grad_log_dict, **grad_norm_log_dict}
     loss_log_fn(log_dict, stats, **wandb_log_kwargs)
+
+#----------------------------------------------------------------------------
+# Local (wandb-free) metrics logging.
+#
+# Validation runs are usually launched with `wandb.enabled=false`, which makes
+# `maybe_log_losses_and_grads` a no-op.  The helpers below always write a flat
+# JSONL record so that training curves and the BGC diagnostics are analyzable
+# without any external service.
+
+def _metrics_value_to_float(value: Any) -> float | None:
+    """Best-effort conversion of a logged value to a JSON-serializable float."""
+    if value is None:
+        return None
+    if isinstance(value, torch.Tensor):
+        value = value.detach()
+        if value.numel() == 0:
+            return None
+        return float(value.float().mean().cpu())
+    if isinstance(value, (int, float, np.floating, np.integer)):
+        return float(value)
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def maybe_log_metrics_local(
+    cfg: EasyDict,
+    stats: TrainingStats,
+    loss_means_per_lvl: EasyDict,
+    net_grad_log_dict: dict | None = None,
+    grad_norm_log_dict: dict | None = None,
+    extra: dict | None = None,
+    commit: bool = True,
+) -> None:
+    """Append one JSON line with all scalar metrics to `<output_dir>/metrics.jsonl`.
+
+    Only the main process writes the file.  Values are converted to plain floats
+    so the resulting JSONL can be read with the standard library alone.
+    """
+    if not commit or not dist.is_main_process():
+        return
+    output_dir = getattr(cfg, 'output_dir', None)
+    if output_dir is None:
+        return
+
+    record: dict[str, Any] = {
+        'step': int(stats.cur_step),
+        'nimg': int(stats.cur_nimg),
+        'wall_time': time.time(),
+    }
+    for key, value in loss_means_per_lvl.items():
+        converted = _metrics_value_to_float(value)
+        if converted is not None:
+            record[f'Loss/train_{key}'] = converted
+    for extra_dict in (net_grad_log_dict, grad_norm_log_dict, extra):
+        if not extra_dict:
+            continue
+        for key, value in extra_dict.items():
+            converted = _metrics_value_to_float(value)
+            if converted is not None:
+                record[key] = converted
+
+    os.makedirs(output_dir, exist_ok=True)
+    with open(os.path.join(output_dir, 'metrics.jsonl'), 'a') as f:
+        f.write(json.dumps(record) + '\n')
 
 #----------------------------------------------------------------------------
 

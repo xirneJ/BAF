@@ -117,6 +117,10 @@ limitations are documented in [docs/BGC.md](docs/BGC.md).
 Final BGC delivery report:
 [docs/BGC_FINAL_DELIVERY.md](docs/BGC_FINAL_DELIVERY.md).
 
+Experiment plan, server prerequisites, launch/evaluate commands and success
+criteria:
+[docs/BGC_EXPERIMENTS.md](docs/BGC_EXPERIMENTS.md).
+
 Focused verification (no model training):
 
 ```bash

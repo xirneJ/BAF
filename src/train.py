@@ -209,6 +209,22 @@ def train(cfg: DictConfig):
 
         with torch.profiler.record_function('wandb_log'):
             logging_utils.maybe_log_losses_and_grads(cfg, stats, loss_means, net_grad_log_dict, grad_norm_log_dict, commit=should_wandb_commit)
+            # Local JSONL logging: independent of wandb so that short validation
+            # runs still produce readable curves and BGC diagnostics.
+            should_commit_local_metrics = (
+                cfg.training.freqs.loss_train_commit is not None
+                and (stats.cur_step % cfg.training.freqs.loss_train_commit == 0 or stats.is_first_tick_after_launch)
+            )
+            if should_commit_local_metrics:
+                local_metrics_extra = {'Progress/lr': optimizers.optimizer.param_groups[0]['lr']}
+                if cfg.model.is_vae:
+                    local_metrics_extra['Progress/kl_loss_weight'] = loss_fn.get_cur_kl_loss_weight(stats.cur_step)
+                if cfg.loss.name == 'alphaflow':
+                    local_metrics_extra['Progress/alpha'] = loss_fn.get_ratio(cfg.loss.alpha, stats.cur_step)
+                    local_metrics_extra['Progress/ratio_fm'] = loss_fn.get_ratio(cfg.loss.ratio_fm, stats.cur_step)
+                logging_utils.maybe_log_metrics_local(
+                    cfg, stats, loss_means, net_grad_log_dict, grad_norm_log_dict, extra=local_metrics_extra,
+                )
 
         # Maybe update the EMA.
         ema_beta, net_named_parameters, ema_named_parameters = update_ema(cfg, nets.net, nets.ema, stats, net_named_parameters, ema_named_parameters) if should_update_ema and cfg.model.use_ema else (1.0, None, None)
