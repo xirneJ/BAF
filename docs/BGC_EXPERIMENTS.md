@@ -73,6 +73,15 @@ conda activate ./env
 python -c "import torch; print(torch.__version__, torch.cuda.device_count())"
 ```
 
+国内服务器访问 HuggingFace 会超时，**必须设置镜像**（VAE/diffusers 的 config、后续指标检测器缓存都会走 HF）：
+
+```bash
+export HF_ENDPOINT="${HF_ENDPOINT:-https://hf-mirror.com}"
+export HF_HOME="$PWD/.cache/huggingface"
+# 建议写进 ~/.bashrc，避免每次重开终端忘记
+echo 'export HF_ENDPOINT="${HF_ENDPOINT:-https://hf-mirror.com}"' >> ~/.bashrc
+```
+
 要求：
 - 8 卡单机（A100 / H100 均可；少于 8 卡见 §8 的缩放说明）。
 - `torchrun`、`gpustat` 在 `PATH` 中（`configs/env/base.yaml` 的启动前命令会调用它们）。
