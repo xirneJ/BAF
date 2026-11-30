@@ -31,6 +31,34 @@ L_total = L_D + L_I + C,     dC/dtheta = 0
 
 ---
 
+## 0.5 只有 1 张卡时怎么跑（RTX 5090 32GB 等）
+
+如果服务器只有 1 张 GPU，**不要用 8 卡命令**；按本节缩放：
+
+- 单设备模式：`num_gpus=1 training.dp.strategy=null`（不用 DDP/FSDP；FSDP 本就不支持 BGC）。
+- 全局 batch 用 32：`dataset.batch_size=32 dataset.batch_gpu=32`。不要留 registry 默认的
+  `batch_size=256`，否则单卡会变成 8 次梯度累积，一步耗时 ×8。
+- 先跑 5k 步看机制/趋势（BGC 每步约 2× baseline），再决定是否加长；单卡 10k 步通常几小时量级。
+- 单卡生成/评估：`bash scripts/bgc/eval_arm.sh <snap> <tag> 10000 1`。
+- 启动器默认用 `${project_path}/env/bin/python`，若你的 venv 不在 `project_path/env`，建软链：
+  `ln -s ../venv env`。
+
+单卡冒烟（先决条件：raw ImageNet + `snapshots/sd_vae_ft_ema.pt` + 已抽 latents，抽取见 §1.3）：
+
+```bash
+bash scripts/bgc/run_arm.sh alphaflow-bgc-delta-01-latentspace-B-2 1 300 \
+  training.dp.strategy=null dataset.batch_size=32 dataset.batch_gpu=32 \
+  training.freqs.snapshot=300
+```
+
+如果 batch 32 在 32GB 卡上 OOM，降为 `dataset.batch_gpu=16 dataset.batch_size=32`
+（会自动变成 2 次梯度累积，BGC 的 accumulator 支持累积）。
+
+单卡下的结论定位：**arm 间相对比较有效，但不要拿短跑 FID 直接对标论文表格**（论文是
+batch 256、400k 步）。机制结论（H2）和早期质量趋势（H3）是第一目标。
+
+---
+
 ## 1. 服务器前置条件
 
 ### 1.1 代码与环境
@@ -71,6 +99,28 @@ cp configs/env/user-example.yaml configs/env/user.yaml
 - **SD-VAE latents**：第一次 launch 会自动执行 pre-extraction（把 ImageNet 编码成
   `.../imagenet_1x256x256_sd_vae_fixed/`，耗时较长）。完成一次后，之后所有 arm 都加
   `SKIP_LATENTS=1`（或手动 `pre_extract_latents.cmd.ignore=true`）跳过。
+
+  注意：抽取脚本的默认 `tmp_dir=/lssd/tmp`，若该目录不存在/不可写会失败。自动抽取时加
+  override：`+pre_extract_latents.cmd.kwargs.tmp_dir=/tmp`。也可以手动抽取，便于观察进度：
+
+  ```bash
+  torchrun --max-restarts=1 --nproc_per_node=1 scripts/data_scripts/extract_latents.py \
+    alphaflow-256x256-b256-ditb2-sdvae-base-folder \
+    dst=${folder_datasets_path}/imagenet_1x256x256_sd_vae_fixed \
+    dataset.resolution=[1,256,256] dataset.batch_gpu=32 \
+    dataset.random_offset=false dataset.shuffle=false \
+    dataset.print_exceptions=true dataset.print_traceback=true \
+    save_metadata=true tmp_dir=/tmp \
+    hydra.run.dir=/tmp/hydra_extract hydra.output_subdir=null \
+    hydra/job_logging=disabled hydra/hydra_logging=disabled
+  ```
+
+  1×RTX 5090 上全量 ImageNet（128 万训练图）约数小时（视 VAE 编码吞吐，通常 5–10 小时）；
+  之后训练都加 `SKIP_LATENTS=1`。若只想先跑小规模 pilot、不想等全量抽取：可以先用
+  10% 子集（约 10 万图，1 小时左右）单独抽到一个**不同的 dst**（例如
+  `imagenet_sub100k_1x256x256_sd_vae_fixed`，避免 `.done` 标记污染全量目录），训练时同时
+  override `dataset.src=<subset_dst>/train/ dataset.src_val=<subset_dst>/val/`。
+  subset 目录可用软链构造（图片 + 对应 `.meta.json` 一起链）。
 
 ### 1.4 指标检测器与参考统计
 
