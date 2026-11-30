@@ -545,7 +545,7 @@ class AlphaFlowLoss(RecFlowLoss):
         return mean_velocity # [b, t, c, h, w]
 
 
-    def forward(self, net, x, cond, augment_pipe=None, phase=LossPhase.Gen, cur_step=None, force_t_val: Optional[float]=None, force_t_r_dt_val=None, align_ctx=None, compute_decomposed_loss=False) -> EasyDict[str, torch.Tensor]:
+    def forward(self, net, x, cond, augment_pipe=None, phase=LossPhase.Gen, cur_step=None, force_t_val: Optional[float]=None, force_t_r_dt_val=None, align_ctx=None, compute_decomposed_loss=False, collect_bgc_monitor=False) -> EasyDict[str, torch.Tensor]:
         _ = force_t_val ## Unused variable
         assert x.ndim == 5, f"Expected x to have 5 dimensions: [b, t, c, h, w], got {x.shape} instead."
         batch_size = len(x) # [1]
@@ -620,6 +620,29 @@ class AlphaFlowLoss(RecFlowLoss):
             direction_consistency      = direction_consistency, # [b]
             interval_consistency       = interval_consistency, # [b]
             ))
+
+        if collect_bgc_monitor:
+            def clone_monitor_value(value):
+                if value is None:
+                    return None
+                if isinstance(value, TensorGroup):
+                    return TensorGroup(**{key: clone_monitor_value(item) for key, item in value.items()})
+                if isinstance(value, torch.Tensor):
+                    return value.detach().clone()
+                return value
+
+            loss_dict['__bgc_monitor__'] = EasyDict(
+                x_t=x_t.detach(),
+                t=t.detach(),
+                t_next=t_next.detach(),
+                velocity_cfg=velocity_cfg.detach(),
+                mean_velocity=mean_velocity.detach(),
+                weight=objective_weight.detach(),
+                cond=clone_monitor_value(cond),
+                pre_direction=direction_consistency.mean().detach(),
+                pre_interval=interval_consistency.mean().detach(),
+                pre_total=loss.mean().detach(),
+            )
         return loss_dict
 
 #----------------------------------------------------------------------------

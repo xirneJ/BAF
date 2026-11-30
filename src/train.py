@@ -22,7 +22,13 @@ from src.utils.autoencoder_utils import compute_autoencoder_stats
 from src.metrics import metric_main
 from src.inference import sample
 from src.training import network_utils
-from src.training.gradient_compensation import AdamUpdateMonitor, GradientCompensationAccumulator
+from src.training.gradient_compensation import (
+    AdamUpdateMonitor,
+    GradientCompensationAccumulator,
+    GradientCompensationMonitor,
+    alphaflow_objective_values,
+    objective_step_change_metrics,
+)
 from src.data import Data, construct_full_cond_from_batch, construct_inputs_from_batch, get_dp_data_subset
 from src.structs import Nets, Optimizers, ResumeConfig, LossPhase
 from src.data.utils import inf_loop_dataloader
@@ -70,6 +76,7 @@ def train(cfg: DictConfig):
     maintenance_time = tick_stats.start_time - stats.start_time
     has_tick_just_started = True
     bgc_update_monitor = AdamUpdateMonitor()
+    bgc_gradient_monitor = GradientCompensationMonitor()
 
     if cfg.profiling.enabled and (dist.is_main_process() or cfg.profiling.trace_all_ranks):
         profiler = misc.init_profiler(cfg.profiling.logs_dir)
@@ -172,16 +179,24 @@ def train(cfg: DictConfig):
                 optimizers.grad_scaler.step(optimizers.optimizer)
                 optimizers.grad_scaler.update()
 
-        # Measure the actual optimizer update AFTER optimizer.step().  This
-        # includes Adam momentum/preconditioning, weight decay, and clipping.
-        if bgc_step_info is not None and bgc_step_info[1] is not None:
-            accumulator, parameter_snapshot = bgc_step_info
-            projections = accumulator.compute_update_projections(parameter_snapshot)
-            for metric_name, metric_value in projections.items():
-                loss_means[f'BGC_Adam/{metric_name}'] = metric_value.detach()
+        # Monitor the actual optimizer step and, for monitored steps, recompute
+        # the two losses on the exact same data/targets after the update.
+        if bgc_step_info is not None:
+            accumulator, parameter_snapshot, gc_stats, monitor_payloads = bgc_step_info
+            for metric_name, metric_value in bgc_gradient_monitor.update(gc_stats).items():
+                loss_means[f'BGC_monitor/{metric_name}'] = metric_value.detach()
 
-            for metric_name, metric_value in bgc_update_monitor.update(projections).items():
-                loss_means[f'BGC_Adam/{metric_name}'] = metric_value.detach()
+            if parameter_snapshot is not None:
+                projections = accumulator.compute_update_projections(parameter_snapshot)
+                for metric_name, metric_value in projections.items():
+                    loss_means[f'BGC_Adam/{metric_name}'] = metric_value.detach()
+
+                for metric_name, metric_value in bgc_update_monitor.update(projections).items():
+                    loss_means[f'BGC_Adam/{metric_name}'] = metric_value.detach()
+
+            if monitor_payloads is not None:
+                for metric_name, metric_value in compute_bgc_post_step_loss_metrics(nets.net, monitor_payloads, cfg).items():
+                    loss_means[f'BGC_StepLoss/{metric_name}'] = metric_value.detach()
 
         # LR scheduler steps.
         with torch.profiler.record_function('lr_scheduler_step'):
@@ -474,7 +489,56 @@ def update_ema(cfg: EasyDict, net, ema, stats, net_named_parameters: dict=None, 
 
 #----------------------------------------------------------------------------
 
-def compute_gradients(cfg, net_dp, data: Data, stats, loss_fn, grad_scaler, device, phase: LossPhase, prevent_ddp_sync: bool=False) -> tuple[dict[str, torch.Tensor], int, tuple[GradientCompensationAccumulator, list[torch.Tensor] | None] | None]:
+@torch.no_grad()
+def compute_bgc_post_step_loss_metrics(net, monitor_payloads, cfg) -> dict[str, torch.Tensor]:
+    """Recompute BGC losses on the same data and detached targets after a step."""
+    if not monitor_payloads:
+        return {}
+
+    before = {
+        'direction': torch.stack([payload.pre_direction for payload in monitor_payloads]).mean(),
+        'interval': torch.stack([payload.pre_interval for payload in monitor_payloads]).mean(),
+        'total': torch.stack([payload.pre_total for payload in monitor_payloads]).mean(),
+    }
+    post_values = []
+    for payload in monitor_payloads:
+        prediction = net(
+            payload.x_t,
+            sigma_next=payload.t_next,
+            sigma=payload.t,
+            cond=payload.cond,
+            augment_labels=None,
+            return_extra_output=False,
+        )
+        if isinstance(prediction, tuple):
+            prediction = prediction[0]
+        post_values.append(
+            alphaflow_objective_values(
+                prediction,
+                payload.velocity_cfg,
+                payload.mean_velocity,
+                payload.weight,
+            )
+        )
+    after = {
+        key: torch.stack([value[key] for value in post_values]).mean()
+        for key in ('direction', 'interval', 'total')
+    }
+    metrics = {
+        'pre_direction': before['direction'],
+        'post_direction': after['direction'],
+        'pre_interval': before['interval'],
+        'post_interval': after['interval'],
+        'pre_total': before['total'],
+        'post_total': after['total'],
+        **objective_step_change_metrics(before, after),
+    }
+    if cfg.training.log_loss_across_gpus and torch.distributed.is_initialized() and torch.distributed.get_world_size() > 1:
+        metrics = {key: dist.mean_across_gpus(value.detach()) for key, value in metrics.items()}
+    return metrics
+
+
+def compute_gradients(cfg, net_dp, data: Data, stats, loss_fn, grad_scaler, device, phase: LossPhase, prevent_ddp_sync: bool=False) -> tuple[dict[str, torch.Tensor], int, tuple | None]:
     losses_log_dict: dict[str, list] = defaultdict(list)
     num_accum_rounds_left = num_accum_rounds = data.batch_info.num_accum_rounds
     num_samples_processed = 0
@@ -493,6 +557,15 @@ def compute_gradients(cfg, net_dp, data: Data, stats, loss_fn, grad_scaler, devi
             'Set training.dp.strategy=ddp (or null for one device); FSDP is not verified for two-gradient pass support.'
         )
     gc_accumulator = GradientCompensationAccumulator([p for p in net_dp.parameters() if p.requires_grad]) if use_gradient_compensation else None
+    monitor_freq = int(gc_cfg.get('actual_update_freq', 100)) if gc_cfg is not None else 0
+    should_monitor = bool(
+        use_gradient_compensation
+        and monitor_freq > 0
+        and stats.cur_step % monitor_freq == 0
+    )
+    should_monitor_update = should_monitor and bool(gc_cfg.get('monitor_actual_update', True))
+    should_monitor_step_losses = should_monitor and bool(gc_cfg.get('monitor_step_losses', True))
+    monitor_payloads = [] if should_monitor_step_losses else None
 
     while True: # We'll decide along the way when to stop for the current iteration.
         with torch.profiler.record_function(f'data_fetch'):
@@ -509,8 +582,16 @@ def compute_gradients(cfg, net_dp, data: Data, stats, loss_fn, grad_scaler, devi
         with torch.profiler.record_function('data_to_device'):
             x, cond = construct_inputs_from_batch(batch, use_x_cond=cfg.model.use_x_cond, device=device) # [b, ...], [b, ...]
 
+        loss_fn_kwargs = {}
+        if use_gradient_compensation and should_monitor_step_losses:
+            loss_fn_kwargs['collect_bgc_monitor'] = True
         with torch.profiler.record_function(f'loss_fn_{phase}'), misc.maybe_ddp_sync(net_dp, force_sync=num_accum_rounds_left==0 and not prevent_ddp_sync):
-            losses = loss_fn(net=net_dp, x=x, cond=cond, phase=phase, cur_step=stats.cur_step) # <str, [batch_size, num_levels, t, c, h, w] | [batch_size, num_levels]>
+            losses = loss_fn(net=net_dp, x=x, cond=cond, phase=phase, cur_step=stats.cur_step, **loss_fn_kwargs) # <str, [batch_size, num_levels, t, c, h, w] | [batch_size, num_levels]>
+
+        if monitor_payloads is not None:
+            monitor_payload = losses.pop('__bgc_monitor__', None)
+            if monitor_payload is not None:
+                monitor_payloads.append(monitor_payload)
 
         # Now, we are safe to process the G loss.
         if phase.has_gen_update():
@@ -540,8 +621,6 @@ def compute_gradients(cfg, net_dp, data: Data, stats, loss_fn, grad_scaler, devi
 
     bgc_step_info = None
     if use_gradient_compensation and phase.has_gen_update():
-        monitor_freq = int(gc_cfg.get('actual_update_freq', 100))
-        should_monitor_update = bool(gc_cfg.get('monitor_actual_update', True)) and monitor_freq > 0 and stats.cur_step % monitor_freq == 0
         parameter_snapshot = gc_accumulator.snapshot_parameters() if should_monitor_update else None
         gc_stats = gc_accumulator.finalize(
             mode=gc_cfg.get('mode', 'bgc'),
@@ -567,10 +646,13 @@ def compute_gradients(cfg, net_dp, data: Data, stats, loss_fn, grad_scaler, devi
             'coefficients_feasible': torch.as_tensor(float(gc_stats.coefficients_feasible), device=gc_stats.dot.device),
             'nonfinite': torch.as_tensor(float(gc_stats.nonfinite), device=gc_stats.dot.device),
             'update_skipped': torch.as_tensor(float(gc_stats.update_skipped), device=gc_stats.dot.device),
+            'compensation_applied': torch.as_tensor(float(gc_stats.compensation_applied), device=gc_stats.dot.device),
+            'compensation_infeasible': torch.as_tensor(float(gc_stats.compensation_infeasible), device=gc_stats.dot.device),
+            'fallback_to_original': torch.as_tensor(float(gc_stats.fallback_to_original), device=gc_stats.dot.device),
         }
         for metric_name, metric_value in bgc_metrics.items():
             losses_log_dict[f'BGC/{metric_name}'].append(metric_value.detach().reshape(1))
-        bgc_step_info = (gc_accumulator, parameter_snapshot)
+        bgc_step_info = (gc_accumulator, parameter_snapshot, gc_stats, monitor_payloads)
 
     return losses_log_dict, num_samples_processed, bgc_step_info
 

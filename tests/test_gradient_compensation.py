@@ -7,8 +7,11 @@ from torch import nn
 from src.training.gradient_compensation import (
     AdamUpdateMonitor,
     GradientCompensationAccumulator,
+    GradientCompensationMonitor,
+    alphaflow_objective_values,
     combine_gradients,
     compute_gradient_statistics,
+    objective_step_change_metrics,
 )
 
 
@@ -16,7 +19,7 @@ def _single_grad(*values: float) -> list[torch.Tensor]:
     return [torch.tensor(values, dtype=torch.float64)]
 
 
-def test_positive_gradient_correlation_uses_uncompensated_average():
+def test_positive_gradient_correlation_uses_original_gradient_sum():
     grad_d = _single_grad(1.0, 0.0)
     grad_i = _single_grad(1.0, 1.0)
 
@@ -26,10 +29,10 @@ def test_positive_gradient_correlation_uses_uncompensated_average():
     assert stats.opposed is False
     assert float(stats.lambda_direction) == 0.0
     assert float(stats.lambda_interval) == 0.0
-    torch.testing.assert_close(total[0], 0.5 * (grad_d[0] + grad_i[0]))
+    torch.testing.assert_close(total[0], grad_d[0] + grad_i[0])
 
 
-def test_orthogonal_gradients_use_uncompensated_average():
+def test_orthogonal_gradients_use_original_gradient_sum():
     grad_d = _single_grad(1.0, 0.0)
     grad_i = _single_grad(0.0, 2.0)
 
@@ -37,7 +40,7 @@ def test_orthogonal_gradients_use_uncompensated_average():
 
     assert stats.conflict is False
     assert abs(float(stats.cosine)) < 1e-12
-    torch.testing.assert_close(total[0], 0.5 * (grad_d[0] + grad_i[0]))
+    torch.testing.assert_close(total[0], grad_d[0] + grad_i[0])
 
 
 def test_conflicting_gradients_choose_midpoints_inside_both_feasible_intervals():
@@ -137,12 +140,14 @@ def test_lower_bound_delta_is_rejected_when_it_would_leave_the_feasible_interval
     )
 
     assert stats.conflict is True
+    assert stats.compensation_infeasible is True
+    assert stats.fallback_to_original is True
     assert stats.coefficients_feasible is False
-    assert stats.update_skipped is True
-    torch.testing.assert_close(total[0], torch.zeros_like(total[0]))
+    assert stats.update_skipped is False
+    torch.testing.assert_close(total[0], grad_d[0] + grad_i[0])
 
 
-def test_exactly_opposed_gradients_skip_update_instead_of_favoring_one_objective():
+def test_exactly_opposed_gradients_fall_back_to_original_gradient():
     grad_d = _single_grad(1.0, 0.0)
     grad_i = _single_grad(-2.0, 0.0)
 
@@ -150,9 +155,11 @@ def test_exactly_opposed_gradients_skip_update_instead_of_favoring_one_objective
 
     assert stats.conflict is True
     assert stats.opposed is True
-    assert stats.update_skipped is True
+    assert stats.compensation_infeasible is True
+    assert stats.fallback_to_original is True
+    assert stats.update_skipped is False
     assert stats.coefficients_feasible is False
-    torch.testing.assert_close(total[0], torch.zeros_like(total[0]))
+    torch.testing.assert_close(total[0], grad_d[0] + grad_i[0])
 
 
 def test_zero_gradient_is_finite_and_does_not_compensate():
@@ -166,7 +173,7 @@ def test_zero_gradient_is_finite_and_does_not_compensate():
     assert torch.isfinite(stats.lambda_interval)
     assert stats.opposed is False
     assert stats.update_skipped is False
-    torch.testing.assert_close(total[0], 0.5 * grad_i[0])
+    torch.testing.assert_close(total[0], grad_i[0])
 
 
 def test_one_near_zero_norm_is_treated_as_non_conflicting():
@@ -300,8 +307,8 @@ def test_two_objective_accumulator_combines_microbatches_before_one_finalize():
     accumulator.finalize(mode="joint")
 
     # Raw gradients per half-batch are g_D=-4 and g_I=2; their weighted sums
-    # are g_D=-4 and g_I=2, so the joint direction is (g_D+g_I)/2 = -1.
-    torch.testing.assert_close(parameter.grad, torch.tensor([-1.0], dtype=torch.float64))
+    # are g_D=-4 and g_I=2, so the original-scale joint direction is -2.
+    torch.testing.assert_close(parameter.grad, torch.tensor([-2.0], dtype=torch.float64))
     with pytest.raises(RuntimeError, match="only be called once"):
         accumulator.finalize(mode="joint")
 
@@ -352,9 +359,9 @@ def test_accumulator_keeps_amp_gradient_scaled_but_logs_unscaled_statistics():
     )
     stats = accumulator.finalize(mode="joint")
 
-    # Raw gradients: g_D=-4, g_I=2.  The optimizer receives scaled gradients;
-    # logged dot/norm statistics must be in unscaled objective units.
-    torch.testing.assert_close(parameter.grad, torch.tensor([-8.0], dtype=torch.float64))
+    # Raw gradients: g_D=-4, g_I=2.  The optimizer receives scaled original-sum
+    # gradients; logged dot/norm statistics must be in unscaled units.
+    torch.testing.assert_close(parameter.grad, torch.tensor([-16.0], dtype=torch.float64))
     torch.testing.assert_close(stats.dot, torch.tensor(-8.0, dtype=torch.float64))
     torch.testing.assert_close(stats.norm_direction, torch.tensor(4.0, dtype=torch.float64))
     torch.testing.assert_close(stats.norm_interval, torch.tensor(2.0, dtype=torch.float64))
@@ -380,9 +387,9 @@ def test_accumulator_unscales_explicit_loss_scale_for_logging():
     )
     stats = accumulator.finalize(mode="joint")
 
-    # g_D=-4, g_I=2; with loss scale 4, the joint gradient is -4 and the
-    # reported dot/norm values must be in unscaled objective units.
-    torch.testing.assert_close(parameter.grad, torch.tensor([-4.0], dtype=torch.float64))
+    # g_D=-4, g_I=2; with loss scale 4, the original-sum gradient is -8 and
+    # the reported dot/norm values must be in unscaled objective units.
+    torch.testing.assert_close(parameter.grad, torch.tensor([-8.0], dtype=torch.float64))
     torch.testing.assert_close(stats.dot, torch.tensor(-8.0, dtype=torch.float64))
     torch.testing.assert_close(stats.norm_direction, torch.tensor(4.0, dtype=torch.float64))
     torch.testing.assert_close(stats.norm_interval, torch.tensor(2.0, dtype=torch.float64))
@@ -404,6 +411,8 @@ def test_actual_parameter_update_projections_use_adam_style_step():
     gi = accumulator.grad_interval[0]
     torch.testing.assert_close(projections["gd_dot_delta_theta"], torch.dot(gd, delta))
     torch.testing.assert_close(projections["gi_dot_delta_theta"], torch.dot(gi, delta))
+    torch.testing.assert_close(projections["parameter_update_norm"], torch.linalg.vector_norm(delta))
+    torch.testing.assert_close(projections["parameter_update_max_abs"], delta.abs().max())
 
 
 def test_adam_update_monitor_tracks_both_negative_projection_rate():
@@ -437,3 +446,142 @@ def test_lower_bound_strategy_rejects_non_positive_delta():
         combine_gradients(
             grad_d, grad_i, mode="bgc", strategy="lower_bound", delta_d=0.0, delta_i=0.1
         )
+
+
+def test_gradient_compensation_monitor_tracks_cumulative_rates():
+    monitor = GradientCompensationMonitor()
+    grad_d = _single_grad(1.0, 0.0)
+    grad_i = _single_grad(-0.5, 1.0)
+    _, applied_stats = combine_gradients(
+        grad_d, grad_i, mode="bgc", strategy="lower_bound", delta_d=0.1, delta_i=0.1
+    )
+    _, infeasible_stats = combine_gradients(
+        _single_grad(1.0, 0.0),
+        _single_grad(-0.999, math.sqrt(1.0 - 0.999**2)),
+        mode="bgc",
+        strategy="lower_bound",
+        delta_d=0.1,
+        delta_i=0.1,
+    )
+    _, no_conflict_stats = combine_gradients(
+        _single_grad(1.0, 0.0), _single_grad(1.0, 1.0), mode="bgc"
+    )
+
+    first = monitor.update(applied_stats)
+    second = monitor.update(infeasible_stats)
+    third = monitor.update(no_conflict_stats)
+
+    assert float(first["conflict_rate"]) == 1.0
+    assert float(first["compensation_trigger_rate"]) == 1.0
+    assert float(second["compensation_infeasible_rate"]) == 0.5
+    assert float(second["fallback_rate"]) == 0.5
+    assert float(third["conflict_rate"]) == pytest.approx(2.0 / 3.0)
+    assert float(third["compensation_success_rate"]) == 0.5
+
+
+
+def test_alphaflow_objective_values_and_step_change_metrics():
+    prediction_before = torch.tensor([[0.2, -0.1], [1.0, 0.5]], dtype=torch.float64)
+    prediction_after = torch.tensor([[0.1, -0.2], [0.8, 0.4]], dtype=torch.float64)
+    velocity = torch.tensor([[1.0, 0.0], [-0.5, 0.5]], dtype=torch.float64)
+    target = torch.tensor([[0.0, 1.0], [0.2, -0.3]], dtype=torch.float64)
+    weight = torch.tensor([0.7, 1.3], dtype=torch.float64)
+
+    before = alphaflow_objective_values(prediction_before, velocity, target, weight)
+    after = alphaflow_objective_values(prediction_after, velocity, target, weight)
+    metrics = objective_step_change_metrics(before, after)
+
+    expected_direction = (
+        weight * (prediction_before - velocity).square().flatten(1).mean(1)
+    ).mean()
+    torch.testing.assert_close(before["direction"], expected_direction)
+    torch.testing.assert_close(metrics["direction_delta"], after["direction"] - before["direction"])
+    assert torch.isfinite(metrics["direction_delta"])
+    assert metrics["both_decreased"].ndim == 0
+
+
+def test_joint_mode_matches_original_total_gradient():
+    prediction = torch.tensor([0.4, -0.6], dtype=torch.float64, requires_grad=True)
+    velocity = torch.tensor([1.0, -0.2], dtype=torch.float64)
+    target = torch.tensor([0.1, 0.3], dtype=torch.float64)
+    weight = torch.tensor(0.9, dtype=torch.float64)
+
+    loss_direction = weight * (prediction - velocity).square().sum()
+    loss_interval = 2 * weight * (velocity - target).dot(prediction)
+    loss_total = weight * (prediction - target).square().sum()
+    grad_direction = torch.autograd.grad(loss_direction, prediction, retain_graph=True)[0]
+    grad_interval = torch.autograd.grad(loss_interval, prediction, retain_graph=True)[0]
+    grad_total = torch.autograd.grad(loss_total, prediction)[0]
+
+    combined_joint, _ = combine_gradients([grad_direction], [grad_interval], mode="joint")
+
+    torch.testing.assert_close(combined_joint[0], grad_total)
+
+
+def test_adamw_uses_bgc_gradient_and_projects_both_objectives():
+    parameter = nn.Parameter(torch.tensor([0.25, -0.5], dtype=torch.float64))
+    optimizer = torch.optim.AdamW([parameter], lr=0.01, weight_decay=0.01)
+    grad_d = torch.tensor([1.0, 0.0], dtype=torch.float64)
+    grad_i = torch.tensor([-0.2, 1.0], dtype=torch.float64)
+    accumulator = GradientCompensationAccumulator([parameter])
+    accumulator.accumulate(grad_d @ parameter, grad_i @ parameter)
+    accumulator.finalize(mode="bgc", strategy="lower_bound", delta_d=0.1, delta_i=0.1)
+    snapshot = accumulator.snapshot_parameters()
+    optimizer.step()
+
+    projections = accumulator.compute_update_projections(snapshot)
+    assert torch.isfinite(parameter).all()
+    assert float(projections["parameter_update_norm"]) > 0.0
+    assert torch.isfinite(projections["gd_dot_delta_theta"])
+    assert torch.isfinite(projections["gi_dot_delta_theta"])
+
+
+def test_gradient_clipping_can_be_applied_to_bgc_gradient():
+    parameter = nn.Parameter(torch.tensor([0.0, 0.0], dtype=torch.float64))
+    accumulator = GradientCompensationAccumulator([parameter])
+    accumulator.accumulate(-10.0 * parameter[0], -5.0 * parameter[0] - parameter[1])
+    accumulator.finalize(mode="joint")
+    norm = torch.nn.utils.clip_grad_norm_([parameter], max_norm=0.1)
+
+    assert torch.isfinite(norm)
+    assert float(torch.linalg.vector_norm(parameter.grad)) <= 0.100001
+
+
+def test_bgc_monitoring_does_not_change_model_state_dict():
+    model = nn.Linear(2, 2)
+    before = {key: value.detach().clone() for key, value in model.state_dict().items()}
+    accumulator = GradientCompensationAccumulator(list(model.parameters()))
+    outputs = model(torch.ones(3, 2))
+    loss_direction = outputs.square().mean()
+    loss_interval = outputs.sum()
+    accumulator.accumulate(loss_direction, loss_interval)
+    accumulator.finalize(mode="joint")
+
+    for key, value in model.state_dict().items():
+        torch.testing.assert_close(value, before[key])
+
+
+@pytest.mark.parametrize(
+    "cosine, expected",
+    [
+        (-0.90, (True, True, False)),
+        (-0.95, (True, True, False)),
+        (-0.98, (True, False, False)),
+        (-0.995, (True, False, False)),
+    ],
+)
+def test_delta_feasibility_thresholds(cosine, expected):
+    grad_d = _single_grad(1.0, 0.0)
+    grad_i = _single_grad(cosine, math.sqrt(1.0 - cosine * cosine))
+    results = []
+    for delta in (0.01, 0.1, 0.5):
+        _total, stats = combine_gradients(
+            grad_d,
+            grad_i,
+            mode="bgc",
+            strategy="lower_bound",
+            delta_d=delta,
+            delta_i=delta,
+        )
+        results.append(stats.coefficients_feasible)
+    assert tuple(results) == expected

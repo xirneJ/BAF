@@ -167,6 +167,7 @@ alphaflow-sigmoid-latentspace-XL-2-cfg-training:
 # Bidirectional gradient compensation ablations.
 # Use the existing MeanFlow and alpha-Flow entries above as Baselines A and B.
 # DDP is required for multi-GPU BGC; single-device runs may override strategy=null.
+# joint uses g_D+g_I and is an engineering equivalence control for original_total.
 alphaflow-joint-latentspace-B-2:
   _inherit_: alphaflow-sigmoid-latentspace-B-2
   overrides:
@@ -184,3 +185,30 @@ alphaflow-bgc-midpoint-latentspace-B-2:
   _inherit_: alphaflow-bgc-latentspace-B-2
   overrides:
     loss: {gradient_compensation: {strategy: midpoint}}
+
+# Final BGC comparison matrix. All entries inherit the same alpha-Flow model,
+# data, alpha schedule, optimizer, and inference settings.
+alphaflow-original-total-latentspace-B-2:
+  _inherit_: alphaflow-sigmoid-latentspace-B-2
+  overrides:
+    loss: {gradient_compensation: {enabled: false}}
+    training: {dp: {strategy: ddp}}
+
+# Delta sweep. All finite infeasible/opposed cases fall back to g_D+g_I.
+alphaflow-bgc-delta-001-latentspace-B-2:
+  _inherit_: alphaflow-sigmoid-latentspace-B-2
+  overrides:
+    loss: {gradient_compensation: {enabled: true, mode: bgc, strategy: lower_bound, delta_d: 0.01, delta_i: 0.01}}
+    training: {dp: {strategy: ddp}}
+
+alphaflow-bgc-delta-01-latentspace-B-2:
+  _inherit_: alphaflow-sigmoid-latentspace-B-2
+  overrides:
+    loss: {gradient_compensation: {enabled: true, mode: bgc, strategy: lower_bound, delta_d: 0.1, delta_i: 0.1}}
+    training: {dp: {strategy: ddp}}
+
+alphaflow-bgc-delta-05-latentspace-B-2:
+  _inherit_: alphaflow-sigmoid-latentspace-B-2
+  overrides:
+    loss: {gradient_compensation: {enabled: true, mode: bgc, strategy: lower_bound, delta_d: 0.5, delta_i: 0.5}}
+    training: {dp: {strategy: ddp}}

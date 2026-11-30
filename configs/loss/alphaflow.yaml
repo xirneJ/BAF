@@ -70,4 +70,5 @@ gradient_compensation:
   collinear_tol: 1.0e-6 # Detect the no-strict-descent exactly-opposed case.
   sync_ddp: true
   monitor_actual_update: true
-  actual_update_freq: 100 # Copy parameters only on these steps to measure Adam's real update.
+  monitor_step_losses: true
+  actual_update_freq: 100 # Monitor optimizer/loss changes only on these steps.

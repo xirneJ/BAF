@@ -331,3 +331,5 @@ It has not been executed in this round.
 - DDP is validated by process simulation, not physical multi-GPU execution.
 - FSDP is still rejected for BGC.
 - No FID, FDD, FCD, checkpoint, or image-quality claim is made from this round.
+Superseded historical note: the final implementation is documented in
+`docs/BGC_FINAL_DELIVERY.md`. This file records the earlier round-2 review.

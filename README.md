@@ -114,8 +114,8 @@ schedule, optimizer, and inference path intact. The exact TFM/TC mapping,
 compensation equations, launch commands, logs, verification results, and current
 limitations are documented in [docs/BGC.md](docs/BGC.md).
 
-Second-round mathematical and engineering review:
-[docs/BGC_REVIEW_ROUND2.md](docs/BGC_REVIEW_ROUND2.md).
+Final BGC delivery report:
+[docs/BGC_FINAL_DELIVERY.md](docs/BGC_FINAL_DELIVERY.md).
 
 Focused verification (no model training):
 

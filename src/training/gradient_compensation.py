@@ -33,6 +33,9 @@ class GradientStatistics:
     nonfinite: bool
     coefficients_feasible: bool
     update_skipped: bool
+    compensation_applied: bool
+    compensation_infeasible: bool
+    fallback_to_original: bool
     strategy: str
 
 
@@ -80,6 +83,9 @@ def _zero_statistics(
     nonfinite: bool,
     coefficients_feasible: bool,
     update_skipped: bool,
+    compensation_applied: bool = False,
+    compensation_infeasible: bool = False,
+    fallback_to_original: bool = False,
     dot: torch.Tensor | None = None,
     norm_direction: torch.Tensor | None = None,
     norm_interval: torch.Tensor | None = None,
@@ -100,6 +106,9 @@ def _zero_statistics(
         nonfinite=nonfinite,
         coefficients_feasible=coefficients_feasible,
         update_skipped=update_skipped,
+        compensation_applied=compensation_applied,
+        compensation_infeasible=compensation_infeasible,
+        fallback_to_original=fallback_to_original,
         strategy=strategy,
     )
 
@@ -197,7 +206,9 @@ def compute_gradient_statistics(
             opposed=True,
             nonfinite=False,
             coefficients_feasible=False,
-            update_skipped=True,
+            update_skipped=False,
+            compensation_infeasible=True,
+            fallback_to_original=True,
             dot=c,
             norm_direction=norm_direction,
             norm_interval=norm_interval,
@@ -230,7 +241,9 @@ def compute_gradient_statistics(
             opposed=False,
             nonfinite=False,
             coefficients_feasible=False,
-            update_skipped=True,
+            update_skipped=False,
+            compensation_infeasible=True,
+            fallback_to_original=True,
             dot=c,
             norm_direction=norm_direction,
             norm_interval=norm_interval,
@@ -251,6 +264,9 @@ def compute_gradient_statistics(
         nonfinite=False,
         coefficients_feasible=True,
         update_skipped=False,
+        compensation_applied=True,
+        compensation_infeasible=False,
+        fallback_to_original=False,
         strategy=strategy,
     )
 
@@ -262,8 +278,9 @@ def _combine_pair(
     mode: CompensationMode,
     lambda_direction: torch.Tensor,
     lambda_interval: torch.Tensor,
-    skip_bgc: bool,
     nonfinite: bool,
+    compensation_applied: bool,
+    fallback_to_original: bool,
 ) -> torch.Tensor | None:
     if direction is None and interval is None:
         return None
@@ -279,13 +296,13 @@ def _combine_pair(
     if mode == "interval":
         return interval
     if mode == "joint":
-        return 0.5 * (direction + interval)
+        return direction + interval
     if mode == "bgc":
-        if skip_bgc:
-            return torch.zeros_like(direction)
+        if fallback_to_original or not compensation_applied:
+            return direction + interval
         direction_update = direction + lambda_direction.to(direction.dtype) * interval
         interval_update = interval + lambda_interval.to(interval.dtype) * direction
-        return 0.5 * (direction_update + interval_update)
+        return direction_update + interval_update
     raise ValueError(f"Unknown compensation mode: {mode!r}")
 
 
@@ -313,7 +330,6 @@ def combine_gradients(
         conflict_tol=conflict_tol,
         collinear_tol=collinear_tol,
     )
-    skip_bgc = stats.update_skipped
     combined = [
         _combine_pair(
             direction,
@@ -321,8 +337,9 @@ def combine_gradients(
             mode=mode,
             lambda_direction=stats.lambda_direction,
             lambda_interval=stats.lambda_interval,
-            skip_bgc=skip_bgc,
             nonfinite=stats.nonfinite,
+            compensation_applied=stats.compensation_applied,
+            fallback_to_original=stats.fallback_to_original,
         )
         for direction, interval in _iter_gradient_pairs(grad_direction, grad_interval)
     ]
@@ -332,6 +349,9 @@ def combine_gradients(
         stats.nonfinite = True
         stats.update_skipped = True
         stats.coefficients_feasible = False
+        stats.compensation_applied = False
+        stats.compensation_infeasible = True
+        stats.fallback_to_original = False
         stats.lambda_direction = stats.lambda_direction.new_zeros(())
         stats.lambda_interval = stats.lambda_interval.new_zeros(())
 
@@ -360,6 +380,81 @@ def _unscale_statistics(stats: GradientStatistics, scale_squared: float) -> Grad
     stats.total_dot_direction = stats.total_dot_direction / scale_squared
     stats.total_dot_interval = stats.total_dot_interval / scale_squared
     return stats
+
+
+def alphaflow_objective_values(
+    prediction: torch.Tensor,
+    velocity: torch.Tensor,
+    target: torch.Tensor,
+    weight: torch.Tensor,
+) -> dict[str, torch.Tensor]:
+    """Compute the two decomposed objectives and their weighted total."""
+    if prediction.shape != velocity.shape or prediction.shape != target.shape:
+        raise ValueError(
+            "prediction, velocity, and target must have identical shapes, got "
+            f"{prediction.shape}, {velocity.shape}, and {target.shape}."
+        )
+    direction = weight * (prediction - velocity).square().flatten(1).mean(1)
+    interval = weight * (2.0 * (velocity - target) * prediction).flatten(1).mean(1)
+    total = weight * (prediction - target).square().flatten(1).mean(1)
+    return {
+        "direction": direction.mean(),
+        "interval": interval.mean(),
+        "total": total.mean(),
+    }
+
+
+def objective_step_change_metrics(
+    before: Mapping[str, torch.Tensor],
+    after: Mapping[str, torch.Tensor],
+) -> dict[str, torch.Tensor]:
+    """Compare objective values on the same data and detached targets."""
+    direction_delta = after["direction"] - before["direction"]
+    interval_delta = after["interval"] - before["interval"]
+    total_delta = after["total"] - before["total"]
+    directional_decreased = direction_delta < 0
+    interval_decreased = interval_delta < 0
+    return {
+        "direction_delta": direction_delta,
+        "interval_delta": interval_delta,
+        "total_delta": total_delta,
+        "direction_decreased": directional_decreased.to(direction_delta.dtype),
+        "interval_decreased": interval_decreased.to(direction_delta.dtype),
+        "both_decreased": (directional_decreased & interval_decreased).to(direction_delta.dtype),
+    }
+
+
+class GradientCompensationMonitor:
+    """Track cumulative conflict and compensation outcome rates."""
+
+    def __init__(self):
+        self.total_steps = 0
+        self.conflict_steps = 0
+        self.applied_steps = 0
+        self.infeasible_steps = 0
+        self.fallback_steps = 0
+        self.nonfinite_steps = 0
+        self.skipped_steps = 0
+
+    def update(self, stats: GradientStatistics) -> dict[str, torch.Tensor]:
+        self.total_steps += 1
+        self.conflict_steps += int(stats.conflict)
+        self.applied_steps += int(stats.compensation_applied)
+        self.infeasible_steps += int(stats.compensation_infeasible)
+        self.fallback_steps += int(stats.fallback_to_original)
+        self.nonfinite_steps += int(stats.nonfinite)
+        self.skipped_steps += int(stats.update_skipped)
+        device = stats.dot.device
+        conflict_denominator = max(self.conflict_steps, 1)
+        return {
+            "conflict_rate": torch.as_tensor(self.conflict_steps / self.total_steps, device=device),
+            "compensation_trigger_rate": torch.as_tensor(self.applied_steps / self.total_steps, device=device),
+            "compensation_success_rate": torch.as_tensor(self.applied_steps / conflict_denominator, device=device),
+            "compensation_infeasible_rate": torch.as_tensor(self.infeasible_steps / self.total_steps, device=device),
+            "fallback_rate": torch.as_tensor(self.fallback_steps / self.total_steps, device=device),
+            "nonfinite_rate": torch.as_tensor(self.nonfinite_steps / self.total_steps, device=device),
+            "update_skipped_rate": torch.as_tensor(self.skipped_steps / self.total_steps, device=device),
+        }
 
 
 class AdamUpdateMonitor:
@@ -510,7 +605,7 @@ class GradientCompensationAccumulator:
         )
         stats = _unscale_statistics(stats, self._gradient_scale**2)
 
-        should_skip = stats.nonfinite or (mode == "bgc" and stats.update_skipped)
+        should_skip = stats.nonfinite
         if not should_skip:
             for parameter, gradient in zip(self.parameters, combined):
                 if gradient is None:
@@ -536,6 +631,8 @@ class GradientCompensationAccumulator:
             raise ValueError("parameter_snapshot must have one tensor per tracked parameter.")
         direction_projection = None
         interval_projection = None
+        parameter_update_sq = None
+        parameter_update_max_abs = None
         for parameter, before, direction_grad, interval_grad in zip(
             self.parameters,
             parameter_snapshot,
@@ -543,6 +640,11 @@ class GradientCompensationAccumulator:
             self.grad_interval,
         ):
             delta = parameter.detach() - before
+            delta64 = delta.to(torch.float64)
+            update_value = delta64.square().sum()
+            max_abs_value = delta64.abs().max()
+            parameter_update_sq = update_value if parameter_update_sq is None else parameter_update_sq + update_value
+            parameter_update_max_abs = max_abs_value if parameter_update_max_abs is None else torch.maximum(parameter_update_max_abs, max_abs_value)
             if direction_grad is not None:
                 value = (direction_grad.detach().to(torch.float64) * delta.to(torch.float64)).sum()
                 direction_projection = value if direction_projection is None else direction_projection + value
@@ -554,4 +656,6 @@ class GradientCompensationAccumulator:
         return {
             "gd_dot_delta_theta": (direction_projection / scale_squared) if direction_projection is not None else zero,
             "gi_dot_delta_theta": (interval_projection / scale_squared) if interval_projection is not None else zero,
+            "parameter_update_norm": parameter_update_sq.sqrt() if parameter_update_sq is not None else zero,
+            "parameter_update_max_abs": parameter_update_max_abs if parameter_update_max_abs is not None else zero,
         }

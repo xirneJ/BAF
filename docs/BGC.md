@@ -101,7 +101,7 @@ lambda_I = (-c / a) * (1 + delta_I)
 
 d_D = g_D + lambda_D g_I
 d_I = g_I + lambda_I g_D
-d_total = 0.5 * (d_D + d_I)
+d_total = d_D + d_I
 ```
 
 The strict one-step descent intervals are
@@ -114,8 +114,10 @@ The strict one-step descent intervals are
 and the lower-bound strategy is feasible iff both inequalities hold. The code
 checks the actual computed coefficients after each step. It does not clamp a
 coefficient to a maximum and then claim the theoretical guarantee still holds.
-If the requested `delta` would leave the interval, the update is skipped and
-`coefficients_feasible=False`, `update_skipped=True` are logged.
+If the requested `delta` would leave the interval, compensation is not applied.
+For finite gradients the code falls back to the original gradient `g_D + g_I`
+and logs `coefficients_feasible=False`, `compensation_infeasible=True`,
+`fallback_to_original=True`. Only non-finite gradients skip the update entirely.
 
 Midpoint compensation remains available for ablation:
 
@@ -128,11 +130,12 @@ It grows like `a/(2|c|)` and `b/(2|c|)` when `c` is slightly negative, so it is
 much more sensitive near orthogonality. The lower-bound rule stays small in that
 regime.
 
-For `c >= 0` or numerically orthogonal gradients, both lambdas are zero and the
-joint direction is used. For exact/numerical opposition, no finite linear
-compensation can make both objectives strictly decrease; the implementation
-records `opposed=True` and skips the BGC update. Non-finite raw gradients and
-non-finite combined directions are also detected and skipped.
+For `c >= 0` or numerically orthogonal gradients, both lambdas are zero and
+`d_total=g_D+g_I`, exactly matching the original alpha-Flow decomposition
+gradient. For exact/numerical opposition, no finite linear compensation can
+make both objectives strictly decrease; the implementation records
+`opposed=True` and falls back to `g_D+g_I`. Non-finite raw gradients and
+non-finite combined directions are detected and skipped.
 
 The guarantee is first-order only. Adam preconditioning, momentum, weight decay,
 and finite step sizes can change the actual update direction. The training code
@@ -182,6 +185,7 @@ gradient_compensation:
   collinear_tol: 1.0e-6
   sync_ddp: true
   monitor_actual_update: true
+  monitor_step_losses: true
   actual_update_freq: 100
 ```
 
@@ -189,9 +193,17 @@ Experiment entries:
 
 - `alphaflow-meanflow-latentspace-B-2`: Baseline A
 - `alphaflow-sigmoid-latentspace-B-2`: Baseline B
-- `alphaflow-joint-latentspace-B-2`: Baseline C
-- `alphaflow-bgc-latentspace-B-2`: BGC lower-bound strategy
+- `alphaflow-original-total-latentspace-B-2`: original total loss
+- `alphaflow-joint-latentspace-B-2`: engineering equivalence control (`g_D+g_I`)
+- `alphaflow-bgc-delta-001-latentspace-B-2`: delta=0.01
+- `alphaflow-bgc-delta-01-latentspace-B-2`: delta=0.1
+- `alphaflow-bgc-delta-05-latentspace-B-2`: delta=0.5
+- `alphaflow-bgc-latentspace-B-2`: compatibility alias for delta=0.1
 - `alphaflow-bgc-midpoint-latentspace-B-2`: midpoint ablation
+
+`original_total` and `joint` are mathematically equivalent up to the
+parameter-independent `C` term. `joint` is retained only as an engineering
+equivalence check, not as an independent scientific baseline.
 
 A single-device smoke launch after preparing `configs/env/user.yaml`:
 
@@ -236,27 +248,48 @@ Training logs include:
 - `Loss/train_BGC/coefficients_feasible`
 - `Loss/train_BGC/nonfinite`
 - `Loss/train_BGC/update_skipped`
+- `Loss/train_BGC_monitor/conflict_rate`
+- `Loss/train_BGC_monitor/compensation_trigger_rate`
+- `Loss/train_BGC_monitor/compensation_success_rate`
+- `Loss/train_BGC_monitor/compensation_infeasible_rate`
+- `Loss/train_BGC_monitor/fallback_rate`
+- `Loss/train_BGC_monitor/nonfinite_rate`
+- `Loss/train_BGC_monitor/update_skipped_rate`
 - `Loss/train_BGC_Adam/gd_dot_delta_theta`
 - `Loss/train_BGC_Adam/gi_dot_delta_theta`
+- `Loss/train_BGC_Adam/parameter_update_norm`
+- `Loss/train_BGC_Adam/parameter_update_max_abs`
 - `Loss/train_BGC_Adam/both_negative`
 - `Loss/train_BGC_Adam/both_negative_rate`
 - `Loss/train_BGC_Adam/monitored_updates`
+- `Loss/train_BGC_StepLoss/pre_direction`
+- `Loss/train_BGC_StepLoss/post_direction`
+- `Loss/train_BGC_StepLoss/direction_delta`
+- `Loss/train_BGC_StepLoss/pre_interval`
+- `Loss/train_BGC_StepLoss/post_interval`
+- `Loss/train_BGC_StepLoss/interval_delta`
+- `Loss/train_BGC_StepLoss/pre_total`
+- `Loss/train_BGC_StepLoss/post_total`
+- `Loss/train_BGC_StepLoss/total_delta`
+- `Loss/train_BGC_StepLoss/both_decreased`
 
 ## 6. Verification performed
 
-Current automated verification:
+Current automated verification (36 total):
 
 ```text
-25 focused BGC unit tests passed
+35 focused BGC unit tests passed
 1 two-process Gloo DDP simulation passed
 ```
 
 The tests cover same-direction, orthogonal, slightly conflicting, strongly
 conflicting, exactly opposed, near-zero, both-near-zero, extremely large finite,
 and non-finite gradients; midpoint versus lower-bound coefficients; feasible
-interval checks; finite update guards; AMP and explicit loss-scale unscaling;
-multi-microbatch accumulation; Adam update projections; and two-rank all-reduce
-ordering.
+interval checks; delta feasibility thresholds; finite fallback and non-finite
+skip behavior; original-gradient equivalence; AMP and explicit loss-scale
+unscaling; multi-microbatch accumulation; gradient clipping; Adam/AdamW update
+paths; optimizer step before/after losses; unchanged model state_dict; and
+two-rank all-reduce ordering.
 
 No model training was run in this review round. The synthetic benchmark script
 has been updated for four modes (`original_total`, `joint`, `bgc_midpoint`,
@@ -278,7 +311,7 @@ The first-stage scalar BGC path remains independently reproducible.
 - Both objectives are differentiated through the same online network, so BGC
   requires two backward traversals and approximately twice the gradient memory.
 - Exact opposition has no strict simultaneous linear descent direction; the
-  implementation records and skips that compensated direction.
+  implementation records and falls back to `g_D+g_I` for finite inputs.
 - DDP is validated by CPU/Gloo process simulation, not physical multi-GPU execution; FSDP remains unsupported for BGC.
 - Improved one-step descent does not imply better FID at every NFE. That must be
   measured with matched image experiments.
