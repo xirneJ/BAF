@@ -89,6 +89,50 @@ cp configs/env/user-example.yaml configs/env/user.yaml
 `project_path` 必须是**本仓库根目录的绝对路径**（实验目录、输出、snapshot 都挂在这里）。
 `configs/env/user.yaml` 已加入 `.gitignore`，创建它不会让 git 工作区变脏（启动器要求工作区干净）。
 
+**所有数据/缓存都必须放在项目根目录下**（`/env`、`/.cache`、`/data`、`/snapshots`、
+`/experiments`、`/wandb`、`/output` 已全部加入 `.gitignore`）。推荐把 `user.yaml` 写成：
+
+```yaml
+user: xyds25
+project_path: /home/xyds25/qiangchen/BAF
+folder_datasets_path: ${env.project_path}/data
+cache_dir: ${env.project_path}/.cache
+dataset_stats_dir: ${env.project_path}/data/stats
+latents_stats_dir: ${env.project_path}/data/latents-stats
+conda_env_dirname: env          # 配合项目根目录下的 env 软链 -> 你的 venv
+conda_init_bin_path: ~          # 当前训练链路未使用，可留空
+datasets_host: ~
+wandb_parent_dir: ${env.project_path}/wandb
+```
+
+对应目录布局（`data/`、`snapshots/`、`env` 等都会被 git 忽略）：
+
+```text
+BAF/
+├── data/
+│   ├── imagenet/{train,val}/                     # ImageNet-1K raw
+│   ├── imagenet_1x256x256_sd_vae_fixed/          # 抽好的 SD-VAE latents
+│   └── stats/                                    # FID/DINO/CLIP 参考统计缓存
+├── snapshots/sd_vae_ft_ema.pt                    # VAE checkpoint
+├── .cache/                                       # HF/TORCH_HOME 等缓存
+├── experiments/                                  # 每次实验的独立目录（自动生成）
+└── env -> ../venv                                # venv 软链（启动器默认 python_bin）
+```
+
+```bash
+cd ~/qiangchen/BAF
+mkdir -p data snapshots .cache
+ln -sfn ../venv env && ls env/bin/python
+
+# 如果 ImageNet 已在别处，移到项目内（推荐，注意磁盘）：
+# mv /path/to/imagenet data/imagenet
+# 或者外部盘空间更大时用软链（.gitignore 已按无斜杠匹配，软链不会弄脏工作区）：
+# ln -sfn /bigdisk/imagenet data/imagenet
+```
+
+磁盘需求（单卡全量）：raw ImageNet ≈ 150 GB，全量 latents ≈ 60–100 GB，加 checkpoint/缓存
+建议项目根目录所在磁盘至少留 **300 GB**（`df -h ~`）。
+
 ### 1.3 数据
 
 - ImageNet-1K 原始数据（`.../folder_datasets_path/imagenet/{train,val}`）：若还没有，

@@ -6,9 +6,12 @@ __pycache__/
 # Local user settings (created from configs/env/user-example.yaml).
 /configs/env/user.yaml
 
-# Local training artifacts and datasets. Keep small reproducible reports under runs/.
-/experiments/
-/snapshots/
-/data/
-/wandb/
-/output/
+# Everything data/artifact related must live under the project root; these
+# patterns have no trailing slash so locally created symlinks are ignored too.
+/env
+/.cache
+/data
+/snapshots
+/experiments
+/wandb
+/output
