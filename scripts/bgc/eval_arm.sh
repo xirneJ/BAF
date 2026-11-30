@@ -37,6 +37,10 @@ NUM_GPUS="${4:-8}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
 export PYTHONPATH="${ROOT}${PYTHONPATH:+:${PYTHONPATH}}"
+export TORCH_HOME="${TORCH_HOME:-${ROOT}/.cache/torch}"
+export HF_HOME="${HF_HOME:-${ROOT}/.cache/huggingface}"
+export HF_ENDPOINT="${HF_ENDPOINT:-https://hf-mirror.com}"
+mkdir -p "$TORCH_HOME" "$HF_HOME"
 
 OUT_ROOT="${OUT_ROOT:-${ROOT}/data/generate/bgc-eval}"
 GEN_BATCH="${GEN_BATCH:-32}"
@@ -50,7 +54,8 @@ else
     echo "num_samples must be 10000 or 50000 (got ${NUM_SAMPLES})" >&2
     exit 2
 fi
-METRICS="[fid${METRIC_SUFFIX}_full,dinofid${METRIC_SUFFIX}_full,fcd${METRIC_SUFFIX}_full]"
+# Override with e.g. METRICS='[fid10k_full]' if some detectors are unavailable.
+METRICS="${METRICS:-[fid${METRIC_SUFFIX}_full,dinofid${METRIC_SUFFIX}_full,fcd${METRIC_SUFFIX}_full]}"
 LAST_SEED=$((NUM_SAMPLES - 1))
 
 for NFE in 1 2; do
