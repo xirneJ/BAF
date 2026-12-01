@@ -152,10 +152,14 @@ SKIP_IF_EXISTS=1 ONLY_NFE=1 GEN_BATCH=4 METRICS='[fid10k_full]' \
 
 判定标准：
 
-1. **gated / progress_guard 20k 明显优于 baseline**（NFE1/NFE2 至少一个显著改善、另一个不劣）
+1. **progress_guard / gated 20k 明显优于 baseline**（NFE1/NFE2 至少一个显著改善、另一个不劣）
    → 进入 50k–100k 确认，再考虑等 GPU 空出 ≥14GB 时上 DiT-B/2。
 2. **仍然持平/略差** → 以“机制有效、质量中性/负向”收尾，在论文/报告中如实记录为限制。
 3. gated 优于原 BGC 但仍不及 baseline → 说明方向对、强度不对，继续调 κ / gate 阈值。
+
+> 固定梯度理论分析（`fixed_gradient_tradeoff.py`，见最终报告 §5.1）表明：**λ 选取策略比
+> “是否补偿”更重要**，progress_guard 可达 lower_bound 的 3–5 倍一阶进度；而 gating 会把可补偿
+> 的步也回退，可能比 lower_bound 更差。因此优先级：**pg κ=0.5 / 0.2 优先，gating 只作对照**。
 
 ## 已知限制
 

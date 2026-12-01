@@ -147,41 +147,85 @@ P_I = g_I·d_total = b + c + λ_I c + λ_D b        (a=||g_D||², b=||g_I||², c
 - `progress_guard`：只在存在 λ 使两目标都保留 ≥κ 比例进度时才补偿（数学上同时完成门控与
   强度自适应，κ=0.5 时在 |cos|≈0.9 附近自动回退、在温和冲突时补偿）。
 
+### 5.1 固定梯度下的策略对比（`scripts/bgc/fixed_gradient_tradeoff.py`）
+
+在单个梯度对上直接比较各策略的归一化一阶进度（`P_D/a`、`P_I/b`，正值=下降；oracle 为
+任何 λ 能达到的最好瓶颈）。节选（|g_D|/|g_I|=1，即两梯度量级相当）：
+
+| \|cos\| | 策略 | P_D/a | P_I/b | 瓶颈 | oracle |
+|---:|---|---:|---:|---:|---:|
+| 0.2 | lower_bound | 0.976 | 0.976 | 0.976 | 4.800 |
+| 0.2 | progress_guard κ=0.5 | **4.416** | **4.416** | **4.416** | 4.800 |
+| 0.5 | lower_bound | 0.775 | 0.775 | 0.775 | 1.500 |
+| 0.5 | progress_guard κ=0.5 | **1.425** | **1.425** | **1.425** | 1.500 |
+| 0.8 | lower_bound | 0.376 | 0.376 | 0.376 | 0.450 |
+| 0.8 | gate 0.7（回退） | 0.200 | 0.200 | 0.200 | 0.450 |
+| 0.9 | lower_bound | 0.199 | 0.199 | 0.199 | 0.211 |
+| 0.9 | gate 0.7（回退） | 0.100 | 0.100 | 0.100 | 0.211 |
+
+另一个极端（|g_D|/|g_I|=10，主梯度占优）：
+
+| \|cos\| | 策略 | P_D/a | P_I/b | 瓶颈 | oracle |
+|---:|---|---:|---:|---:|---:|
+| 0.90 | lower_bound | 0.118 | 1.009 | 0.118 | 0.190 |
+| 0.90 | gate 0.7（回退） | 0.910 | −8.000 | −8.000 | 0.190 |
+| 0.99 | lower_bound（回退） | 0.901 | −8.900 | −8.900 | 0.020 |
+
+**关键结论（直接影响实验优先级）**：
+
+1. **λ 选取策略比“是否补偿”更重要**：温和冲突且两梯度量级相当时，progress_guard 的瓶颈
+   进度可达 lower_bound 的 3–5 倍，接近 oracle —— 这是最值得跑的实验变体。
+2. **门控反而可能更差**：它把本可大幅补偿的步（如 |cos|=0.8、量级相当）也回退到原梯度，
+   瓶颈 0.376→0.200，低于 lower_bound。因此 **gating 不应作为首选**，只适合作为对照。
+3. **主梯度占优时有根本限制**：|g_D|/|g_I|=10 且 |cos|≥0.9 时任何 λ 的瓶颈都 ≤0.19，
+   而回退原梯度会让 TC 目标大幅变差（P_I/b≈−8）。这与训练后期 `fallback_rate` 上升、
+   质量不提升一致——问题不只是“补偿方式”，还有“冲突本身不可调和”。
+
+（数据：`runs/bgc_synthetic/fixed_gradient_tradeoff.csv`。）
+
 ---
 
 ## 6. 结论
 
 1. **实现正确（H1）**：BGC 的拆分、双梯度、`joint` 等价路径、监控与单卡/DDP 兼容性均验证通过
-   （42 个单测 + 两种规模真实训练）。
+   （44 个单测 + 两种规模真实训练）。
 2. **机制成立（H2）**：冲突普遍存在（|cos|≈0.8–0.99），补偿确实提高 Adam 更新同时下降两目标的
    比例（5%→19–30%），无 NaN/跳过。
 3. **质量未提升（H3）**：在 α=0.5、S/2、10 万图、20k 步设置下，原始 BGC 相对 baseline
    NFE1 持平、NFE2 略差；δ 过小会显著崩坏。**当前形式的 BGC 不足以作为质量改进方法**。
-4. **失败机制已定位**：近反向区间可行域极窄 → 下界补偿牺牲主目标进度；门控/进度保护是对症方向。
+4. **失败机制已定位**：下界 λ 规则在温和冲突时远低于最优，在近反向时牺牲主目标；
+   固定梯度分析表明 **progress_guard 是理论上限内的最优候选**，而 gating 只适合作对照。
+   冲突本身不可调和时（|g_D|≫|g_I|、|cos|→1），任何补偿都会在某个目标上付出代价。
 
 ---
 
 ## 7. 后续计划（按优先级）
 
-1. **门控 / 进度保护消融（进行中）**：
+1. **进度保护消融（最高优先级；固定梯度分析表明它是理论上限内最优候选）**：
    ```bash
    # 全局状态一条命令看清
    bash scripts/bgc/report_status.sh
 
    # 离线判断（无需 GPU）：现有 20k BGC 运行下各策略的一阶进度对比
    python scripts/bgc/analyze_gradient_tradeoff.py experiments/0009-*/output/metrics.jsonl
+   # 固定梯度理论表（证明 λ 策略的重要性、gating 为何不是首选）
+   python scripts/bgc/fixed_gradient_tradeoff.py
 
-   # 门控
-   nohup bash scripts/bgc/run_gated_ablation.sh 0.7 0.5 > data/logs/gated.log 2>&1 &
-   # 进度保护（推荐；内部取值已改为按可行区间宽度比例，窄区间不再误回退）
+   # 进度保护（推荐；内部取值按可行区间宽度比例，窄区间不再误回退）
    nohup bash scripts/bgc/run_ablation_arm.sh pg05 20000 \
      loss.gradient_compensation.strategy=progress_guard \
      loss.gradient_compensation.progress_floor=0.5 > data/logs/pg05.log 2>&1 &
+   # 可再加 κ=0.2（更激进，温和冲突时进度更高）
+   nohup bash scripts/bgc/run_ablation_arm.sh pg02 20000 \
+     loss.gradient_compensation.strategy=progress_guard \
+     loss.gradient_compensation.progress_floor=0.2 > data/logs/pg02.log 2>&1 &
+   # 门控只作为对照（理论表明它可能比 lower_bound 更差）
+   nohup bash scripts/bgc/run_gated_ablation.sh 0.7 > data/logs/gated07.log 2>&1 &
    ```
    判定：若 20k FID 明显优于 baseline（NFE1/NFE2 至少一个显著、另一个不劣）→ 进入 50k/100k；
    否则以本报告结论收尾。
 2. **第二 seed**：baseline 与最优 arm 各 20k，估计 FID 噪声（当前单 seed，2–3 点差异不可靠）。
-3. **更长训练**（50k–100k）：如门控/进度保护有效，用 10 万图跑 50k–100k 确认趋势。
+3. **更长训练**（50k–100k）：如进度保护有效，用 10 万图跑 50k–100k 确认趋势。
 4. **DiT-B/2 复现**（需 GPU 空闲 ≥14GB）：`model.dim=768 model.num_heads=12`，与论文 B/2 对齐；
    在 10 万子集上跑 20k 作为规模外推检查，而非论文级结论。
 5. **论文式调度**：`alpha` 用 sigmoid 1→0、400k 步时，冲突在中期出现、BGC 只在少数阶段生效；
@@ -232,6 +276,7 @@ python scripts/bgc/collect_fid.py --root data
 | `scripts/bgc/run_ablation_arm.sh` | 通用单 arm 消融（任意 override）+ 自动评估 |
 | `scripts/bgc/collect_fid.py` | 汇总所有 metrics.json；`--markdown` 输出 arm×NFE 对比表 |
 | `scripts/bgc/analyze_gradient_tradeoff.py` | 离线分析：用记录的梯度统计模拟 lower_bound / gate / progress_guard 的一阶进度 |
+| `scripts/bgc/fixed_gradient_tradeoff.py` | 固定梯度理论表：量化不同 \|cos\|、梯度量级比下各策略的一阶进度与 oracle 上界 |
 | `scripts/bgc/run_b2_stage.sh` | DiT-B/2 阶段（GPU ≥14GB 时自动等待并跑） |
 | `scripts/bgc/report_status.sh` | 一条命令打印 GPU/磁盘/实验/BGC 机制/梯度权衡/FID 全局状态 |
 | `scripts/bgc/compare_snapshots.py` | snapshot 数值对比（等价性 gate） |
