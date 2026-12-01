@@ -121,6 +121,12 @@ Experiment plan, server prerequisites, launch/evaluate commands and success
 criteria:
 [docs/BGC_EXPERIMENTS.md](docs/BGC_EXPERIMENTS.md).
 
+Experimental results and final technical report (implementation verified, gradient
+conflict mechanism confirmed, no quality gain yet for the plain lower-bound
+variant; gated / progress-guarded variants provided as ablations):
+[docs/BGC_FINAL_REPORT.md](docs/BGC_FINAL_REPORT.md),
+[docs/BGC_RESULTS_PILOT5K.md](docs/BGC_RESULTS_PILOT5K.md).
+
 Focused verification (no model training):
 
 ```bash
