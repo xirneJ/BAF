@@ -268,6 +268,19 @@ S1 若预算紧张可只跑 `original_total` + `bgc-d01` + 可选 `joint`；H2 �
 - **冲突门控**（新选项，默认关闭）：`loss.gradient_compensation.max_abs_cosine=0.7`，
   只在 `|cos(g_D,g_I)| < 0.7` 的温和冲突时补偿，近反向步回退 `g_D+g_I`。动机见
   [BGC_RESULTS_PILOT5K.md](BGC_RESULTS_PILOT5K.md) 的强冲突代价分析。
+  一键脚本：`bash scripts/bgc/run_gated_ablation.sh 0.7 0.5`
+- **进度保护补偿**（新策略，默认关闭）：
+  `loss.gradient_compensation.strategy=progress_guard` +
+  `loss.gradient_compensation.progress_floor=0.5`。它只在存在 λ 使
+  `g_D·d_total ≥ κ·||g_D||²` 且 `g_I·d_total ≥ κ·||g_I||²` 时才补偿，否则回退
+  `g_D+g_I`；从构造上同时避免“近反向时牺牲主目标”和“无差别补偿”。
+  通用单 arm 脚本（训练 + NFE1/2 评估 + 汇总一气呵成）：
+  ```bash
+  nohup bash scripts/bgc/run_ablation_arm.sh pg05 20000 \
+    loss.gradient_compensation.strategy=progress_guard \
+    loss.gradient_compensation.progress_floor=0.5 \
+    > data/logs/pg05.log 2>&1 &
+  ```
 - 2-NFE consistency sampling 数字：`eval_arm.sh` 默认是 2-step ODE；如需和论文
   `enable_consistency_sampling=true` 对表，可在生成命令里追加该 override。
 

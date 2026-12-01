@@ -647,6 +647,7 @@ def compute_gradients(cfg, net_dp, data: Data, stats, loss_fn, grad_scaler, devi
             conflict_tol=float(gc_cfg.get('conflict_tol', 1e-8)),
             collinear_tol=float(gc_cfg.get('collinear_tol', 1e-6)),
             max_abs_cosine=(None if gc_cfg.get('max_abs_cosine') is None else float(gc_cfg.get('max_abs_cosine'))),
+            progress_floor=float(gc_cfg.get('progress_floor', 0.5)),
             sync_distributed=bool(gc_cfg.get('sync_ddp', True)),
         )
         bgc_metrics = {

@@ -15,7 +15,7 @@ from typing import Literal
 import torch
 
 CompensationMode = Literal["direction", "interval", "joint", "bgc"]
-CompensationStrategy = Literal["midpoint", "lower_bound"]
+CompensationStrategy = Literal["midpoint", "lower_bound", "progress_guard"]
 
 
 @dataclass
@@ -113,6 +113,71 @@ def _zero_statistics(
     )
 
 
+def _progress_guard_coefficients(
+    a: torch.Tensor,
+    b: torch.Tensor,
+    c: torch.Tensor,
+    *,
+    delta_d: float,
+    delta_i: float,
+    progress_floor: float,
+) -> tuple[float, float] | None:
+    """Pick (lambda_D, lambda_I) so that both objectives keep at least
+    `progress_floor` of their squared-gradient first-order progress.
+
+    For `d_total = (1+lambda_I) g_D + (1+lambda_D) g_I`:
+        P_D = a + c + lambda_I a + lambda_D c
+        P_I = b + c + lambda_I c + lambda_D b
+    Search over the interior of the feasible rectangle (including the
+    P_D == P_I intersections) and return the pair with the largest normalized
+    min(P_D/a, P_I/b) that still satisfies both floors. Returns None when no
+    feasible pair exists, in which case the caller falls back to g_D + g_I.
+    """
+    a_f, b_f, c_f = float(a), float(b), float(c)
+    if not (a_f > 0.0 and b_f > 0.0):
+        return None
+
+    lower_d, upper_d = -c_f / b_f, a_f / (-c_f)
+    lower_i, upper_i = -c_f / a_f, b_f / (-c_f)
+    d_lo, d_hi = lower_d * (1.0 + delta_d), upper_d * (1.0 - delta_d)
+    i_lo, i_hi = lower_i * (1.0 + delta_i), upper_i * (1.0 - delta_i)
+    if not (0.0 < d_lo < d_hi and 0.0 < i_lo < i_hi):
+        return None
+
+    base_d = a_f + c_f
+    base_i = b_f + c_f
+
+    def progress(lambda_direction: float, lambda_interval: float) -> tuple[float, float]:
+        return (
+            base_d + lambda_interval * a_f + lambda_direction * c_f,
+            base_i + lambda_interval * c_f + lambda_direction * b_f,
+        )
+
+    candidates = [(d_lo, i_lo), (d_lo, i_hi), (d_hi, i_lo), (d_hi, i_hi)]
+    if abs(b_f - c_f) > 1e-300:
+        for lambda_interval in (i_lo, i_hi):
+            lambda_direction = ((a_f - c_f) * lambda_interval - (b_f - a_f)) / (b_f - c_f)
+            if d_lo < lambda_direction < d_hi:
+                candidates.append((lambda_direction, lambda_interval))
+    if abs(a_f - c_f) > 1e-300:
+        for lambda_direction in (d_lo, d_hi):
+            lambda_interval = ((b_f - a_f) + (b_f - c_f) * lambda_direction) / (a_f - c_f)
+            if i_lo < lambda_interval < i_hi:
+                candidates.append((lambda_direction, lambda_interval))
+
+    best: tuple[float, float] | None = None
+    best_score = -math.inf
+    for lambda_direction, lambda_interval in candidates:
+        progress_direction, progress_interval = progress(lambda_direction, lambda_interval)
+        if progress_direction < progress_floor * a_f or progress_interval < progress_floor * b_f:
+            continue
+        score = min(progress_direction / a_f, progress_interval / b_f)
+        if score > best_score:
+            best_score = score
+            best = (lambda_direction, lambda_interval)
+    return best
+
+
 def compute_gradient_statistics(
     grad_direction: Sequence[torch.Tensor | None],
     grad_interval: Sequence[torch.Tensor | None],
@@ -124,6 +189,7 @@ def compute_gradient_statistics(
     conflict_tol: float = 1e-8,
     collinear_tol: float = 1e-6,
     max_abs_cosine: float | None = None,
+    progress_floor: float = 0.5,
 ) -> GradientStatistics:
     """Compute scalar BGC quantities without materializing flattened copies.
 
@@ -137,10 +203,12 @@ def compute_gradient_statistics(
     dominant objective, so such steps fall back to the original g_D + g_I.
     """
 
-    if strategy not in ("midpoint", "lower_bound"):
+    if strategy not in ("midpoint", "lower_bound", "progress_guard"):
         raise ValueError(f"Unknown compensation strategy: {strategy!r}")
-    if strategy == "lower_bound" and (delta_d <= 0.0 or delta_i <= 0.0):
-        raise ValueError("delta_d and delta_i must be positive for the lower_bound strategy.")
+    if strategy in ("lower_bound", "progress_guard") and (delta_d <= 0.0 or delta_i <= 0.0):
+        raise ValueError("delta_d and delta_i must be positive for lower_bound / progress_guard.")
+    if not (0.0 < progress_floor <= 1.0):
+        raise ValueError(f"progress_floor must be in (0, 1], got {progress_floor!r}")
     if max_abs_cosine is not None and not (0.0 < max_abs_cosine <= 1.0):
         raise ValueError(f"max_abs_cosine must be in (0, 1] or None, got {max_abs_cosine!r}")
 
@@ -249,6 +317,28 @@ def compute_gradient_statistics(
     if strategy == "midpoint":
         lambda_direction = 0.5 * (lower_direction + upper_direction)
         lambda_interval = 0.5 * (lower_interval + upper_interval)
+    elif strategy == "progress_guard":
+        selected = _progress_guard_coefficients(
+            a, b, c, delta_d=delta_d, delta_i=delta_i, progress_floor=progress_floor,
+        )
+        if selected is None:
+            return _zero_statistics(
+                reference,
+                strategy=strategy,
+                conflict=True,
+                opposed=False,
+                nonfinite=False,
+                coefficients_feasible=False,
+                update_skipped=False,
+                compensation_infeasible=True,
+                fallback_to_original=True,
+                dot=c,
+                norm_direction=norm_direction,
+                norm_interval=norm_interval,
+                cosine=cosine,
+            )
+        lambda_direction = a.new_tensor(selected[0])
+        lambda_interval = a.new_tensor(selected[1])
     else:
         lambda_direction = lower_direction * (1.0 + delta_d)
         lambda_interval = lower_interval * (1.0 + delta_i)
@@ -344,6 +434,7 @@ def combine_gradients(
     conflict_tol: float = 1e-8,
     collinear_tol: float = 1e-6,
     max_abs_cosine: float | None = None,
+    progress_floor: float = 0.5,
 ) -> tuple[list[torch.Tensor | None], GradientStatistics]:
     """Construct one update direction from two shared-parameter gradients."""
 
@@ -357,6 +448,7 @@ def combine_gradients(
         conflict_tol=conflict_tol,
         collinear_tol=collinear_tol,
         max_abs_cosine=max_abs_cosine,
+        progress_floor=progress_floor,
     )
     combined = [
         _combine_pair(
@@ -614,6 +706,7 @@ class GradientCompensationAccumulator:
         conflict_tol: float = 1e-8,
         collinear_tol: float = 1e-6,
         max_abs_cosine: float | None = None,
+        progress_floor: float = 0.5,
         sync_distributed: bool = False,
     ) -> GradientStatistics:
         if self._finalized:
@@ -632,6 +725,7 @@ class GradientCompensationAccumulator:
             conflict_tol=conflict_tol,
             collinear_tol=collinear_tol,
             max_abs_cosine=max_abs_cosine,
+            progress_floor=progress_floor,
         )
         stats = _unscale_statistics(stats, self._gradient_scale**2)
 

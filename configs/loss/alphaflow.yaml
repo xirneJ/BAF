@@ -62,9 +62,12 @@ clamp_utgt: 4.0
 gradient_compensation:
   enabled: false
   mode: bgc # One of: bgc, joint, direction, interval
-  strategy: lower_bound # One of: lower_bound, midpoint
+  strategy: lower_bound # One of: lower_bound, midpoint, progress_guard
   delta_d: 0.1 # Lower-bound interior fraction for lambda_D; must remain feasible.
   delta_i: 0.1 # Lower-bound interior fraction for lambda_I; must remain feasible.
+  # progress_guard only: require both objectives to keep at least this fraction
+  # of their squared-gradient first-order progress; otherwise fall back.
+  progress_floor: 0.5
   eps: 1.0e-12
   conflict_tol: 1.0e-8 # Relative cosine threshold used to treat gradients as orthogonal.
   collinear_tol: 1.0e-6 # Detect the no-strict-descent exactly-opposed case.

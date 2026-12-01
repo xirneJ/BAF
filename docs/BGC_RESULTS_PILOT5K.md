@@ -134,18 +134,23 @@ SKIP_IF_EXISTS=1 ONLY_NFE=1 GEN_BATCH=4 METRICS='[fid10k_full]' \
 
 ## 下一步（进行中）
 
-已实现并使门控消融自动化：
+已实现并自动化的实验工具：
 
 - `scripts/bgc/run_gated_ablation.sh`：跑 gated 20k（默认 gate 0.7 / 0.5）+ 自动评估 NFE1/2。
+- `scripts/bgc/run_ablation_arm.sh`：通用单 arm 脚本（训练 + NFE1/2 评估 + 汇总），可传入任意
+  BGC override（如 `strategy=progress_guard progress_floor=0.5`）。
 - `scripts/bgc/collect_fid.py`：把 `data/` 下所有 `metrics.json` 汇总成一张表。
 - `eval_arm.sh` 现在会把结果另存为 `data/results/<tag>-<nfe>NFE-metrics.json`，删除生成图也不丢。
 
+新增的 **progress_guard** 策略（默认关闭）：只在存在 λ 使两个目标都保留 ≥κ 比例一阶下降时
+补偿，否则回退原梯度；从构造上同时避免“近反向时牺牲主目标”。42 个单测已覆盖。
+
 判定标准：
 
-1. **gated-20k 明显优于 baseline**（NFE1/NFE2 至少一个显著改善、另一个不劣）→ 进入
-   50k–100k 确认，再考虑等 GPU 空出 ≥14GB 时上 DiT-B/2。
-2. **gated 也仅持平/略差** → 以“机制有效、质量中性/负向”收尾，在论文/报告中如实记录为限制。
-3. gated 优于原 BGC 但仍不及 baseline → 说明方向对、强度不对，可继续做进度保护（κ）变体。
+1. **gated / progress_guard 20k 明显优于 baseline**（NFE1/NFE2 至少一个显著改善、另一个不劣）
+   → 进入 50k–100k 确认，再考虑等 GPU 空出 ≥14GB 时上 DiT-B/2。
+2. **仍然持平/略差** → 以“机制有效、质量中性/负向”收尾，在论文/报告中如实记录为限制。
+3. gated 优于原 BGC 但仍不及 baseline → 说明方向对、强度不对，继续调 κ / gate 阈值。
 
 ## 已知限制
 

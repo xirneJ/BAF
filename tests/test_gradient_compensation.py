@@ -639,3 +639,55 @@ def test_max_abs_cosine_must_be_a_probability():
 
     with pytest.raises(ValueError, match="max_abs_cosine"):
         combine_gradients(grad_d, grad_i, mode="bgc", max_abs_cosine=1.5)
+
+
+def test_progress_guard_keeps_both_objectives_above_floor():
+    grad_d = _single_grad(1.0, 0.0)
+    grad_i = _single_grad(-0.5, math.sqrt(0.75))  # cos = -0.5, a = b = 1, c = -0.5
+    floor = 0.5
+
+    total, stats = combine_gradients(
+        grad_d,
+        grad_i,
+        mode="bgc",
+        strategy="progress_guard",
+        delta_d=0.1,
+        delta_i=0.1,
+        progress_floor=floor,
+    )
+
+    assert stats.compensation_applied is True
+    assert stats.fallback_to_original is False
+    lambda_d = float(stats.lambda_direction)
+    lambda_i = float(stats.lambda_interval)
+    direction = grad_d[0] + lambda_i * grad_i[0] + grad_i[0] + lambda_d * grad_d[0]
+    assert float(torch.dot(grad_d[0], direction)) >= floor * 1.0 - 1e-9
+    assert float(torch.dot(grad_i[0], direction)) >= floor * 1.0 - 1e-9
+    torch.testing.assert_close(total[0], direction)
+
+
+def test_progress_guard_falls_back_when_floor_is_unreachable():
+    grad_d = _single_grad(1.0, 0.0)
+    grad_i = _single_grad(-0.99, math.sqrt(1.0 - 0.99 * 0.99))
+
+    total, stats = combine_gradients(
+        grad_d,
+        grad_i,
+        mode="bgc",
+        strategy="progress_guard",
+        delta_d=0.1,
+        delta_i=0.1,
+        progress_floor=0.9,
+    )
+
+    assert stats.compensation_applied is False
+    assert stats.fallback_to_original is True
+    torch.testing.assert_close(total[0], grad_d[0] + grad_i[0])
+
+
+def test_progress_floor_must_be_a_probability():
+    grad_d = _single_grad(1.0, 0.0)
+    grad_i = _single_grad(-0.5, 1.0)
+
+    with pytest.raises(ValueError, match="progress_floor"):
+        combine_gradients(grad_d, grad_i, mode="bgc", progress_floor=1.5)
