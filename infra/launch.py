@@ -4,6 +4,7 @@ From a brief experiment description, generates a full experiment config, the tra
 """
 # import sys; sys.path.extend(['..', '.', 'src'])
 import os
+import sys
 import socket
 import argparse
 from typing import Callable
@@ -104,7 +105,11 @@ def execute_training_cmd(cfg: DictConfig, training_cmd: str):
     elif cfg.direct_launch:
         train(cfg)
     else:
-        os.system(training_cmd)
+        return_code = os.system(training_cmd)
+        if return_code != 0:
+            # Propagate the child failure instead of silently succeeding, so
+            # wrappers (and scripts/bgc/run_ablation_arm.sh) can stop.
+            sys.exit(return_code)
 
 #----------------------------------------------------------------------------
 

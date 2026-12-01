@@ -1,5 +1,6 @@
 import os
 import json
+import socket
 import logging
 from loguru import logger
 import datetime
@@ -22,7 +23,11 @@ def init(disable_c10d_logging: bool=True, timeout_seconds: int=None):
     if 'MASTER_ADDR' not in os.environ:
         os.environ['MASTER_ADDR'] = 'localhost'
     if 'MASTER_PORT' not in os.environ:
-        os.environ['MASTER_PORT'] = '29500'
+        # Pick a free local port so that several single-process runs can coexist
+        # (e.g. two ablations launched concurrently); torchrun sets this for DDP.
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.bind(('127.0.0.1', 0))
+            os.environ['MASTER_PORT'] = str(sock.getsockname()[1])
     if 'RANK' not in os.environ:
         os.environ['RANK'] = '0'
     if 'LOCAL_RANK' not in os.environ:
