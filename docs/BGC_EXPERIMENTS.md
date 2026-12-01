@@ -521,6 +521,13 @@ baseline arm 没有 `BGC*` 字段（不计算 `g_D/g_I`），因此 H2 的对比
 | `src/utils/logging_utils.py` | `maybe_log_metrics_local`：无 wandb 时写 `metrics.jsonl` |
 | `src/train.py` | 每个 logging step 调用本地 JSONL 日志（含 BGC 诊断） |
 | `scripts/bgc/run_arm.sh` | 单 arm 启动器（自动关闭昂贵 in-training 评估、支持 `SKIP_LATENTS`） |
-| `scripts/bgc/eval_arm.sh` | 单 checkpoint 的 1/2-NFE 生成 + FID/DINO-FID/FCD 评估 |
+| `scripts/bgc/eval_arm.sh` | 单 checkpoint 的 1/2-NFE 生成 + FID/DINO-FID/FCD 评估；结果另存 `data/results/` |
 | `scripts/bgc/compare_snapshots.py` | snapshot 数值对比（joint vs original 等价性 gate） |
 | `scripts/bgc/summarize_metrics.py` | metrics.jsonl 汇总/跨 run 对比（BGC 比例、loss 曲线） |
+| `scripts/bgc/prepare_flat_imagenet.py` | 由 class-folder 原始数据生成扁平视图（软链 + `.meta.json`） |
+| `scripts/bgc/run_gated_ablation.sh` | 冲突门控消融（默认 gate 0.7 / 0.5，自动训练+评估） |
+| `scripts/bgc/run_ablation_arm.sh` | 通用单 arm 消融（任意 override）+ 自动评估 + 汇总 |
+| `scripts/bgc/run_b2_stage.sh` | DiT-B/2 阶段（需 GPU ≥14GB，自动等待） |
+| `scripts/bgc/collect_fid.py` | 汇总所有 metrics.json；`--markdown` 输出 arm×NFE 对比表 |
+| `scripts/bgc/analyze_gradient_tradeoff.py` | **离线**分析：用记录的 gd/gi/dot 模拟 lower_bound / gate / progress_guard 的一阶进度 |
+| `scripts/bgc/report_status.sh` | 一条命令打印 GPU/磁盘/实验/BGC 机制/梯度权衡/FID 全局状态 |

@@ -139,11 +139,16 @@ SKIP_IF_EXISTS=1 ONLY_NFE=1 GEN_BATCH=4 METRICS='[fid10k_full]' \
 - `scripts/bgc/run_gated_ablation.sh`：跑 gated 20k（默认 gate 0.7 / 0.5）+ 自动评估 NFE1/2。
 - `scripts/bgc/run_ablation_arm.sh`：通用单 arm 脚本（训练 + NFE1/2 评估 + 汇总），可传入任意
   BGC override（如 `strategy=progress_guard progress_floor=0.5`）。
-- `scripts/bgc/collect_fid.py`：把 `data/` 下所有 `metrics.json` 汇总成一张表。
+- `scripts/bgc/collect_fid.py`：把 `data/` 下所有 `metrics.json` 汇总成一张表（`--markdown` 输出
+  arm×NFE 对比表）。
+- `scripts/bgc/analyze_gradient_tradeoff.py`：**离线**（无需 GPU）用 20k 运行记录的
+  `gd_norm/gi_norm/gd_dot_gi` 模拟各策略的一阶进度，先判断变体值不值得跑。
+- `scripts/bgc/report_status.sh`：一条命令打印 GPU/磁盘/实验/BGC 机制/梯度权衡/FID 全局状态。
 - `eval_arm.sh` 现在会把结果另存为 `data/results/<tag>-<nfe>NFE-metrics.json`，删除生成图也不丢。
 
 新增的 **progress_guard** 策略（默认关闭）：只在存在 λ 使两个目标都保留 ≥κ 比例一阶下降时
-补偿，否则回退原梯度；从构造上同时避免“近反向时牺牲主目标”。42 个单测已覆盖。
+补偿，否则回退原梯度；从构造上同时避免“近反向时牺牲主目标”。内部取值按可行区间**宽度**
+比例取点（修复了窄区间下误判不可行的问题），44 个单测已覆盖。
 
 判定标准：
 

@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -63,10 +64,35 @@ def _extract_rows(path: Path) -> list[dict]:
     return rows
 
 
+def _parse_nfe(run: str) -> int | None:
+    match = re.search(r'(\d+)[-_]?NFE', run)
+    return int(match.group(1)) if match else None
+
+
+def _strip_nfe(run: str) -> str:
+    return re.sub(r'[-_]?\d+[-_]?NFE', '', run).strip('-_')
+
+
+def _print_markdown(rows: list[dict]) -> None:
+    grouped: dict[tuple[str, str], dict[int | None, float]] = {}
+    for row in rows:
+        arm = _strip_nfe(row['run'])
+        grouped.setdefault((arm, row['metric']), {})[_parse_nfe(row['run'])] = row['value']
+
+    def fmt(value: float | None) -> str:
+        return f'{value:.2f}' if isinstance(value, (int, float)) else ''
+
+    print('| arm | metric | NFE1 | NFE2 |')
+    print('|---|---|---:|---:|')
+    for (arm, metric), values in sorted(grouped.items()):
+        print(f'| {arm} | {metric} | {fmt(values.get(1))} | {fmt(values.get(2))} |')
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--root', default='data', help='Directory containing generate/results outputs (default: data)')
     parser.add_argument('--csv', default=None, help='Optional CSV output path')
+    parser.add_argument('--markdown', action='store_true', help='Print a pivoted markdown table instead of long rows')
     args = parser.parse_args(argv)
 
     root = Path(args.root)
@@ -79,9 +105,12 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     rows.sort(key=lambda row: (row['run'], row['metric'], row['name']))
-    print(f'{"run":38s} {"metric":16s} {"name":28s} {"value":>12s}')
-    for row in rows:
-        print(f'{row["run"]:38s} {row["metric"]:16s} {row["name"]:28s} {row["value"]:12.4f}')
+    if args.markdown:
+        _print_markdown(rows)
+    else:
+        print(f'{"run":38s} {"metric":16s} {"name":28s} {"value":>12s}')
+        for row in rows:
+            print(f'{row["run"]:38s} {row["metric"]:16s} {row["name"]:28s} {row["value"]:12.4f}')
 
     if args.csv:
         with Path(args.csv).open('w', newline='', encoding='utf-8') as f:

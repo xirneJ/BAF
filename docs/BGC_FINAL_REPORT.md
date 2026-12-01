@@ -165,9 +165,15 @@ P_I = g_I·d_total = b + c + λ_I c + λ_D b        (a=||g_D||², b=||g_I||², c
 
 1. **门控 / 进度保护消融（进行中）**：
    ```bash
+   # 全局状态一条命令看清
+   bash scripts/bgc/report_status.sh
+
+   # 离线判断（无需 GPU）：现有 20k BGC 运行下各策略的一阶进度对比
+   python scripts/bgc/analyze_gradient_tradeoff.py experiments/0009-*/output/metrics.jsonl
+
    # 门控
    nohup bash scripts/bgc/run_gated_ablation.sh 0.7 0.5 > data/logs/gated.log 2>&1 &
-   # 进度保护（推荐）
+   # 进度保护（推荐；内部取值已改为按可行区间宽度比例，窄区间不再误回退）
    nohup bash scripts/bgc/run_ablation_arm.sh pg05 20000 \
      loss.gradient_compensation.strategy=progress_guard \
      loss.gradient_compensation.progress_floor=0.5 > data/logs/pg05.log 2>&1 &
@@ -224,7 +230,10 @@ python scripts/bgc/collect_fid.py --root data
 | `scripts/bgc/eval_arm.sh` | 生成 + FID/DINO-FID/FCD 评估，结果另存 `data/results/` |
 | `scripts/bgc/run_gated_ablation.sh` | 门控消融批量脚本 |
 | `scripts/bgc/run_ablation_arm.sh` | 通用单 arm 消融（任意 override）+ 自动评估 |
-| `scripts/bgc/collect_fid.py` | 汇总所有 metrics.json 为一张表 |
+| `scripts/bgc/collect_fid.py` | 汇总所有 metrics.json；`--markdown` 输出 arm×NFE 对比表 |
+| `scripts/bgc/analyze_gradient_tradeoff.py` | 离线分析：用记录的梯度统计模拟 lower_bound / gate / progress_guard 的一阶进度 |
+| `scripts/bgc/run_b2_stage.sh` | DiT-B/2 阶段（GPU ≥14GB 时自动等待并跑） |
+| `scripts/bgc/report_status.sh` | 一条命令打印 GPU/磁盘/实验/BGC 机制/梯度权衡/FID 全局状态 |
 | `scripts/bgc/compare_snapshots.py` | snapshot 数值对比（等价性 gate） |
 | `scripts/bgc/prepare_flat_imagenet.py` | 由 class-folder 原始数据生成扁平视图 |
 | `docs/BGC.md` / `BGC_FINAL_DELIVERY.md` | 数学与实现细节 |
