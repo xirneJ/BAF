@@ -64,10 +64,17 @@ wait_gpu() {
 
 echo "=================== ${TAG} (${STEPS} steps) ==================="
 wait_gpu
+START_TS=$(date +%s)
 SKIP_LATENTS=1 bash scripts/bgc/run_arm.sh "$BASE_EXP" 1 "$STEPS" "${COMMON[@]}" "$@" \
     || { echo "[WARN] training failed: ${TAG}"; exit 1; }
 
-SNAP=$(ls -t experiments/*bgc-delta-01*/output/snapshot-${STEP_STR}.pt 2>/dev/null | head -1)
+# Find the snapshot produced by *this* run (not a concurrently running one).
+START_DATE=$(date -d "@${START_TS}" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || true)
+if [ -n "$START_DATE" ]; then
+    SNAP=$(find experiments -name "snapshot-${STEP_STR}.pt" -newermt "$START_DATE" 2>/dev/null | head -1)
+else
+    SNAP=$(ls -t experiments/*bgc-delta-01*/output/snapshot-${STEP_STR}.pt 2>/dev/null | head -1)
+fi
 if [ -z "$SNAP" ]; then
     echo "[WARN] no snapshot for ${TAG}"
     exit 1
