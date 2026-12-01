@@ -92,4 +92,11 @@ for NFE in 1 2; do
         "gen_dataset.resolution=[1,256,256]" \
         "gen_dataset.label_shape=[]" \
         "save_path=${GEN_DIR}/metrics.json"
+
+    # Keep the numbers even when the (large) generated images are deleted later.
+    RESULTS_DIR="${ROOT}/data/results"
+    mkdir -p "${RESULTS_DIR}"
+    if cp "${GEN_DIR}/metrics.json" "${RESULTS_DIR}/${TAG}-${NFE}NFE-metrics.json" 2>/dev/null; then
+        echo "=== saved metrics: ${RESULTS_DIR}/${TAG}-${NFE}NFE-metrics.json"
+    fi
 done

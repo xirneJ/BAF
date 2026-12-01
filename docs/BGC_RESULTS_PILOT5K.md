@@ -107,12 +107,20 @@ BGC 以 **TFM 拟合变慢**为代价换取了 TC 项下降。理论上与“近
 - Baseline NFE2 从 5k 的 275.44 提升到 220.38，而 BGC 只从 228.56 → 223.15；
   **BGC 的少步优势无法随训练保持**。
 
+20k 机制指标（0008/0009 的 metrics.jsonl）：
+
+- `both_negative_rate` 均值 **0.215**（joint 在 5k 时约 0.05）→ 补偿在 20k 仍在工作（H2 成立）。
+- **`fallback_rate` 从 0 升到末期 0.435（均值 0.31）** → 训练后期 `g_D,g_I` 越来越接近反向，
+  补偿越来越频繁地回退到原梯度，实际生效步数减少。
+- 未加权 `trajectory_FM`：BGC 平均比 baseline 差 **0.065（5.3%）**；`trajectory_consistency`
+  只好 0.020；`trajectory_sum` 1.321 vs 1.270 → 净训练目标更差。
+
 当前诚实结论：
 
 - **H1（实现）通过**；**H2（机制）通过**（补偿确实提高了 Adam 更新同时下降两目标的比例）。
 - **H3（质量）暂不成立**：在 α=0.5 常数、S/2、10 万图、20k 步设置下，BGC 相对 baseline
   没有稳定质量优势（NFE1 持平，NFE2 略差）。5k 时的 NFE2 大胜应视为短跑/单 seed 波动。
-- 需要更多实验再判断“是方法本身无效”还是“补偿强度/冲突区间/训练长度设置不对”。
+- 数据支持“**近反向区间补偿有害**”的假说：需要冲突门控/进度保护，而不是无差别补偿。
 
 评估命令：
 
@@ -124,17 +132,20 @@ SKIP_IF_EXISTS=1 ONLY_NFE=1 GEN_BATCH=4 METRICS='[fid10k_full]' \
 # 其他 arm 同理（0005 joint / 0006 bgc-d01 / 0007 bgc-d001）
 ```
 
-## 下一步决策树
+## 下一步（进行中）
 
-1. **FID 显示 BGC 更好或持平** → 加长到 20k 步确认（baseline vs δ=0.01 / δ=0.1），
-   再考虑等 GPU 空闲后上 B-2。
-2. **FID 显示 BGC 更差** → 说明强冲突下“牺牲主目标”代价过大。可选：
-   - 用新增的**冲突门控**（`loss.gradient_compensation.max_abs_cosine=0.7`，只在温和冲突时补偿）
-     重跑 5k 对比；
-   - 或测试更温和的 δ（0.5）；
-   - 或把“进度保护”做成新变体（要求 `g_D·d_total ≥ κ·a`）后再评估。
-3. 无论哪条，**更强冲突（cos→−1）下 BGC 不应全量生效**——当前数据支持“门控”这一
-   设计假设，值得作为下一轮消融。
+已实现并使门控消融自动化：
+
+- `scripts/bgc/run_gated_ablation.sh`：跑 gated 20k（默认 gate 0.7 / 0.5）+ 自动评估 NFE1/2。
+- `scripts/bgc/collect_fid.py`：把 `data/` 下所有 `metrics.json` 汇总成一张表。
+- `eval_arm.sh` 现在会把结果另存为 `data/results/<tag>-<nfe>NFE-metrics.json`，删除生成图也不丢。
+
+判定标准：
+
+1. **gated-20k 明显优于 baseline**（NFE1/NFE2 至少一个显著改善、另一个不劣）→ 进入
+   50k–100k 确认，再考虑等 GPU 空出 ≥14GB 时上 DiT-B/2。
+2. **gated 也仅持平/略差** → 以“机制有效、质量中性/负向”收尾，在论文/报告中如实记录为限制。
+3. gated 优于原 BGC 但仍不及 baseline → 说明方向对、强度不对，可继续做进度保护（κ）变体。
 
 ## 已知限制
 
