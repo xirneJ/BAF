@@ -125,6 +125,10 @@ def _progress_guard_coefficients(
     """Pick (lambda_D, lambda_I) so that both objectives keep at least
     `progress_floor` of their squared-gradient first-order progress.
 
+    Interior points are taken `delta_d` / `delta_i` of the feasible-interval
+    **width** away from each bound, so narrow intervals (near-opposed gradients)
+    stay usable instead of collapsing to an empty set.
+
     For `d_total = (1+lambda_I) g_D + (1+lambda_D) g_I`:
         P_D = a + c + lambda_I a + lambda_D c
         P_I = b + c + lambda_I c + lambda_D b
@@ -139,8 +143,9 @@ def _progress_guard_coefficients(
 
     lower_d, upper_d = -c_f / b_f, a_f / (-c_f)
     lower_i, upper_i = -c_f / a_f, b_f / (-c_f)
-    d_lo, d_hi = lower_d * (1.0 + delta_d), upper_d * (1.0 - delta_d)
-    i_lo, i_hi = lower_i * (1.0 + delta_i), upper_i * (1.0 - delta_i)
+    span_d, span_i = upper_d - lower_d, upper_i - lower_i
+    d_lo, d_hi = lower_d + delta_d * span_d, upper_d - delta_d * span_d
+    i_lo, i_hi = lower_i + delta_i * span_i, upper_i - delta_i * span_i
     if not (0.0 < d_lo < d_hi and 0.0 < i_lo < i_hi):
         return None
 
@@ -207,6 +212,8 @@ def compute_gradient_statistics(
         raise ValueError(f"Unknown compensation strategy: {strategy!r}")
     if strategy in ("lower_bound", "progress_guard") and (delta_d <= 0.0 or delta_i <= 0.0):
         raise ValueError("delta_d and delta_i must be positive for lower_bound / progress_guard.")
+    if strategy == "progress_guard" and not (delta_d < 0.5 and delta_i < 0.5):
+        raise ValueError("delta_d and delta_i must be < 0.5 for the progress_guard interior fraction.")
     if not (0.0 < progress_floor <= 1.0):
         raise ValueError(f"progress_floor must be in (0, 1], got {progress_floor!r}")
     if max_abs_cosine is not None and not (0.0 < max_abs_cosine <= 1.0):

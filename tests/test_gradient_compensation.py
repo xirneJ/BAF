@@ -691,3 +691,37 @@ def test_progress_floor_must_be_a_probability():
 
     with pytest.raises(ValueError, match="progress_floor"):
         combine_gradients(grad_d, grad_i, mode="bgc", progress_floor=1.5)
+
+
+def test_progress_guard_handles_narrow_feasible_intervals():
+    # ||g_D||=1.6, ||g_I||=0.3, cos=-0.95: the feasible lambda interval is very
+    # narrow (and would be empty with a naive relative-scaling interior), but a
+    # small progress floor is still reachable, so compensation must be applied.
+    grad_d = _single_grad(1.6, 0.0)
+    grad_i = _single_grad(-0.95 * 0.3, 0.3 * math.sqrt(1.0 - 0.95 * 0.95))
+
+    total, stats = combine_gradients(
+        grad_d,
+        grad_i,
+        mode="bgc",
+        strategy="progress_guard",
+        delta_d=0.1,
+        delta_i=0.1,
+        progress_floor=0.01,
+    )
+
+    assert stats.compensation_applied is True
+    assert stats.fallback_to_original is False
+    direction = total[0]
+    assert float(torch.dot(grad_d[0], direction)) > 0.0
+    assert float(torch.dot(grad_i[0], direction)) > 0.0
+
+
+def test_progress_guard_rejects_delta_above_half():
+    grad_d = _single_grad(1.0, 0.0)
+    grad_i = _single_grad(-0.5, 1.0)
+
+    with pytest.raises(ValueError, match="0.5"):
+        combine_gradients(
+            grad_d, grad_i, mode="bgc", strategy="progress_guard", delta_d=0.6, delta_i=0.6
+        )
