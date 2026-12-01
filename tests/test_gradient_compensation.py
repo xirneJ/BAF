@@ -585,3 +585,57 @@ def test_delta_feasibility_thresholds(cosine, expected):
         )
         results.append(stats.coefficients_feasible)
     assert tuple(results) == expected
+
+
+def test_max_abs_cosine_gate_falls_back_when_conflict_is_too_strong():
+    cosine = -0.8
+    grad_d = _single_grad(1.0, 0.0)
+    grad_i = _single_grad(cosine, math.sqrt(1.0 - cosine * cosine))
+
+    # Without the gate this is feasible for delta=0.5 (feasible up to |cos|=0.816).
+    _plain, plain_stats = combine_gradients(
+        grad_d, grad_i, mode="bgc", strategy="lower_bound", delta_d=0.5, delta_i=0.5
+    )
+    gated_total, gated_stats = combine_gradients(
+        grad_d,
+        grad_i,
+        mode="bgc",
+        strategy="lower_bound",
+        delta_d=0.5,
+        delta_i=0.5,
+        max_abs_cosine=0.7,
+    )
+
+    assert plain_stats.compensation_applied is True
+    assert gated_stats.conflict is True
+    assert gated_stats.compensation_applied is False
+    assert gated_stats.fallback_to_original is True
+    torch.testing.assert_close(gated_total[0], grad_d[0] + grad_i[0])
+
+
+def test_max_abs_cosine_gate_keeps_compensation_for_mild_conflicts():
+    cosine = -0.5
+    grad_d = _single_grad(1.0, 0.0)
+    grad_i = _single_grad(cosine, math.sqrt(1.0 - cosine * cosine))
+
+    total, stats = combine_gradients(
+        grad_d,
+        grad_i,
+        mode="bgc",
+        strategy="lower_bound",
+        delta_d=0.1,
+        delta_i=0.1,
+        max_abs_cosine=0.7,
+    )
+
+    assert stats.compensation_applied is True
+    assert stats.fallback_to_original is False
+    assert not torch.allclose(total[0], grad_d[0] + grad_i[0])
+
+
+def test_max_abs_cosine_must_be_a_probability():
+    grad_d = _single_grad(1.0, 0.0)
+    grad_i = _single_grad(-0.5, 1.0)
+
+    with pytest.raises(ValueError, match="max_abs_cosine"):
+        combine_gradients(grad_d, grad_i, mode="bgc", max_abs_cosine=1.5)

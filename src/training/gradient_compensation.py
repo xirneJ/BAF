@@ -123,17 +123,26 @@ def compute_gradient_statistics(
     eps: float = 1e-12,
     conflict_tol: float = 1e-8,
     collinear_tol: float = 1e-6,
+    max_abs_cosine: float | None = None,
 ) -> GradientStatistics:
     """Compute scalar BGC quantities without materializing flattened copies.
 
     Accumulation is performed in float64 so logging dot products and norms do
     not overflow merely because a finite gradient is large in float32.
+
+    `max_abs_cosine` is an optional ablation gate: when set, compensation is
+    only applied if |cos(g_D, g_I)| is below it. Near-opposed gradients admit a
+    very narrow feasible interval, where the lower-bound rule keeps both
+    objectives decreasing only by almost discarding the progress on the
+    dominant objective, so such steps fall back to the original g_D + g_I.
     """
 
     if strategy not in ("midpoint", "lower_bound"):
         raise ValueError(f"Unknown compensation strategy: {strategy!r}")
     if strategy == "lower_bound" and (delta_d <= 0.0 or delta_i <= 0.0):
         raise ValueError("delta_d and delta_i must be positive for the lower_bound strategy.")
+    if max_abs_cosine is not None and not (0.0 < max_abs_cosine <= 1.0):
+        raise ValueError(f"max_abs_cosine must be in (0, 1] or None, got {max_abs_cosine!r}")
 
     reference = _reference_tensor(grad_direction, grad_interval)
     if _has_nonfinite_gradient(grad_direction, grad_interval):
@@ -191,6 +200,23 @@ def compute_gradient_statistics(
             nonfinite=False,
             coefficients_feasible=True,
             update_skipped=False,
+            dot=c,
+            norm_direction=norm_direction,
+            norm_interval=norm_interval,
+            cosine=cosine,
+        )
+
+    if max_abs_cosine is not None and cosine.abs() >= max_abs_cosine:
+        return _zero_statistics(
+            reference,
+            strategy=strategy,
+            conflict=True,
+            opposed=False,
+            nonfinite=False,
+            coefficients_feasible=False,
+            update_skipped=False,
+            compensation_infeasible=True,
+            fallback_to_original=True,
             dot=c,
             norm_direction=norm_direction,
             norm_interval=norm_interval,
@@ -317,6 +343,7 @@ def combine_gradients(
     eps: float = 1e-12,
     conflict_tol: float = 1e-8,
     collinear_tol: float = 1e-6,
+    max_abs_cosine: float | None = None,
 ) -> tuple[list[torch.Tensor | None], GradientStatistics]:
     """Construct one update direction from two shared-parameter gradients."""
 
@@ -329,6 +356,7 @@ def combine_gradients(
         eps=eps,
         conflict_tol=conflict_tol,
         collinear_tol=collinear_tol,
+        max_abs_cosine=max_abs_cosine,
     )
     combined = [
         _combine_pair(
@@ -585,6 +613,7 @@ class GradientCompensationAccumulator:
         eps: float = 1e-12,
         conflict_tol: float = 1e-8,
         collinear_tol: float = 1e-6,
+        max_abs_cosine: float | None = None,
         sync_distributed: bool = False,
     ) -> GradientStatistics:
         if self._finalized:
@@ -602,6 +631,7 @@ class GradientCompensationAccumulator:
             eps=eps,
             conflict_tol=conflict_tol,
             collinear_tol=collinear_tol,
+            max_abs_cosine=max_abs_cosine,
         )
         stats = _unscale_statistics(stats, self._gradient_scale**2)
 

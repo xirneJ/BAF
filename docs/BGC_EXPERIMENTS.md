@@ -6,6 +6,9 @@
 
 所有训练都在你自己的 GPU 服务器上执行；仓库本地只做代码级验证（单元测试 / 静态检查）。
 
+**已完成的第一轮 pilot 结果**（5k 步、S/2、α=0.5）：见
+[BGC_RESULTS_PILOT5K.md](BGC_RESULTS_PILOT5K.md)（H1/H2 已通过，H3 FID 进行中）。
+
 ---
 
 ## 0. 要验证什么
@@ -262,6 +265,9 @@ S1 若预算紧张可只跑 `original_total` + `bgc-d01` + 可选 `joint`；H2 �
 
 - δ 扫描：`bgc-delta-001` / `bgc-delta-05` 与 δ=0.1 同设 10k，比较冲突解决率与 FID。
 - `midpoint` vs `lower_bound`：验证 lower_bound 在近正交区域更稳（BGC.md §2）。
+- **冲突门控**（新选项，默认关闭）：`loss.gradient_compensation.max_abs_cosine=0.7`，
+  只在 `|cos(g_D,g_I)| < 0.7` 的温和冲突时补偿，近反向步回退 `g_D+g_I`。动机见
+  [BGC_RESULTS_PILOT5K.md](BGC_RESULTS_PILOT5K.md) 的强冲突代价分析。
 - 2-NFE consistency sampling 数字：`eval_arm.sh` 默认是 2-step ODE；如需和论文
   `enable_consistency_sampling=true` 对表，可在生成命令里追加该 override。
 

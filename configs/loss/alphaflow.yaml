@@ -68,6 +68,10 @@ gradient_compensation:
   eps: 1.0e-12
   conflict_tol: 1.0e-8 # Relative cosine threshold used to treat gradients as orthogonal.
   collinear_tol: 1.0e-6 # Detect the no-strict-descent exactly-opposed case.
+  # Optional ablation gate: only compensate if |cos(g_D, g_I)| is below this.
+  # Near-opposed gradients admit a very narrow feasible interval, so such steps
+  # fall back to the original g_D + g_I when the gate is enabled. null = off.
+  max_abs_cosine: ~
   sync_ddp: true
   monitor_actual_update: true
   monitor_step_losses: true

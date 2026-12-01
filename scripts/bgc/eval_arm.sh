@@ -43,7 +43,7 @@ export HF_ENDPOINT="${HF_ENDPOINT:-https://hf-mirror.com}"
 mkdir -p "$TORCH_HOME" "$HF_HOME"
 
 OUT_ROOT="${OUT_ROOT:-${ROOT}/data/generate/bgc-eval}"
-GEN_BATCH="${GEN_BATCH:-32}"
+GEN_BATCH="${GEN_BATCH:-8}"
 ONLY_NFE="${ONLY_NFE:-}"
 
 if [ "$NUM_SAMPLES" = "50000" ]; then
