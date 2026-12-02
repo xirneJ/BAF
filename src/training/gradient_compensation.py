@@ -26,6 +26,28 @@ CompensationStrategy = Literal[
     "gate_070",
 ]
 
+PGStatus = Literal["feasible", "infeasible", "invalid_input", "numerical_failure"]
+
+NEW_STRATEGIES = frozenset(
+    {
+        "unprotected",
+        "lb_clip",
+        "progress_guard_qp_020",
+        "progress_guard_qp_050",
+        "gate_070",
+    }
+)
+
+GATE_OUTPUT_ATOL = 1e-12
+GATE_OUTPUT_RTOL = 1e-9
+
+
+@dataclass(frozen=True)
+class ProgressGuardResult:
+    q_direction: float | None
+    q_interval: float | None
+    status: PGStatus
+
 
 @dataclass
 class GradientStatistics:
@@ -49,6 +71,9 @@ class GradientStatistics:
     raw_lambda_direction: torch.Tensor | None = None
     raw_lambda_interval: torch.Tensor | None = None
     coefficient_clipped: bool = False
+    coefficients_finite: bool = False
+    lb_feasibility_applicable: bool = False
+    lb_interval_feasible: bool | None = None
     gate_triggered: bool = False
     gate_changed_output: bool = False
     pg_feasible: bool | None = None
@@ -109,6 +134,9 @@ def _zero_statistics(
     raw_lambda_direction: torch.Tensor | None = None,
     raw_lambda_interval: torch.Tensor | None = None,
     coefficient_clipped: bool = False,
+    coefficients_finite: bool = False,
+    lb_feasibility_applicable: bool = False,
+    lb_interval_feasible: bool | None = None,
     gate_triggered: bool = False,
     gate_changed_output: bool = False,
     pg_feasible: bool | None = None,
@@ -136,6 +164,9 @@ def _zero_statistics(
         raw_lambda_direction=raw_lambda_direction,
         raw_lambda_interval=raw_lambda_interval,
         coefficient_clipped=coefficient_clipped,
+        coefficients_finite=coefficients_finite,
+        lb_feasibility_applicable=lb_feasibility_applicable,
+        lb_interval_feasible=lb_interval_feasible,
         gate_triggered=gate_triggered,
         gate_changed_output=gate_changed_output,
         pg_feasible=pg_feasible,
@@ -155,6 +186,9 @@ def _applied_statistics(
     raw_lambda_direction: torch.Tensor | None = None,
     raw_lambda_interval: torch.Tensor | None = None,
     coefficient_clipped: bool = False,
+    coefficients_finite: bool = True,
+    lb_feasibility_applicable: bool = True,
+    lb_interval_feasible: bool | None = True,
     gate_triggered: bool = False,
     gate_changed_output: bool = False,
     pg_feasible: bool | None = None,
@@ -173,7 +207,9 @@ def _applied_statistics(
         conflict=True,
         opposed=False,
         nonfinite=False,
-        coefficients_feasible=True,
+        coefficients_feasible=coefficients_finite and (
+            lb_interval_feasible is not False if lb_feasibility_applicable else False
+        ),
         update_skipped=False,
         compensation_applied=True,
         compensation_infeasible=False,
@@ -182,6 +218,9 @@ def _applied_statistics(
         raw_lambda_direction=raw_lambda_direction,
         raw_lambda_interval=raw_lambda_interval,
         coefficient_clipped=coefficient_clipped,
+        coefficients_finite=coefficients_finite,
+        lb_feasibility_applicable=lb_feasibility_applicable,
+        lb_interval_feasible=lb_interval_feasible,
         gate_triggered=gate_triggered,
         gate_changed_output=gate_changed_output,
         pg_feasible=pg_feasible,
@@ -211,29 +250,46 @@ def _solve_progress_guard_qp(
     kappa: float,
     delta_d: float,
     delta_i: float,
-) -> tuple[float, float] | None:
+) -> ProgressGuardResult:
     """Solve the 2-D convex QP in normalized coordinates.
 
-    The feasible region is a bounded polygon:
-        q_D, q_I in [1, Qmax]
-        P_D >= kappa, P_I >= kappa
-    with a strictly convex quadratic objective centered at (1+delta).
+    Returns a structured result so that mathematical infeasibility is not
+    conflated with invalid input or numerical failure.
     """
     if not (math.isfinite(a) and math.isfinite(b) and math.isfinite(c)):
-        return None
+        return ProgressGuardResult(None, None, "invalid_input")
     if a <= 0.0 or b <= 0.0 or c >= 0.0:
-        return None
+        return ProgressGuardResult(None, None, "invalid_input")
 
     lambda_d0 = -c / b
     lambda_i0 = -c / a
     if not (math.isfinite(lambda_d0) and math.isfinite(lambda_i0)):
-        return None
-    if lambda_d0 <= 0.0 or lambda_i0 <= 0.0:
-        return None
+        return ProgressGuardResult(None, None, "numerical_failure")
+    if lambda_d0 < 0.0 or lambda_i0 < 0.0:
+        return ProgressGuardResult(None, None, "invalid_input")
+    if lambda_d0 == 0.0 or lambda_i0 == 0.0:
+        return ProgressGuardResult(None, None, "numerical_failure")
 
-    qmax = (a * b) / (c * c)
-    if not math.isfinite(qmax) or qmax < 1.0:
-        return None
+    # Stable Qmax: avoid a*b and c*c intermediate overflow.
+    sqrt_a = math.sqrt(a)
+    sqrt_b = math.sqrt(b)
+    if not (math.isfinite(sqrt_a) and math.isfinite(sqrt_b)):
+        return ProgressGuardResult(None, None, "numerical_failure")
+    cosine = (c / sqrt_a) / sqrt_b
+    if not math.isfinite(cosine):
+        return ProgressGuardResult(None, None, "numerical_failure")
+    if cosine == 0.0:
+        return ProgressGuardResult(None, None, "numerical_failure")
+    if cosine >= 0.0:
+        return ProgressGuardResult(None, None, "invalid_input")
+    cosine_sq = cosine * cosine
+    if cosine_sq == 0.0:
+        return ProgressGuardResult(None, None, "numerical_failure")
+    qmax = 1.0 / cosine_sq
+    if not math.isfinite(qmax):
+        return ProgressGuardResult(None, None, "numerical_failure")
+    if qmax < 1.0:
+        return ProgressGuardResult(None, None, "invalid_input")
 
     qd_raw = 1.0 + delta_d
     qi_raw = 1.0 + delta_i
@@ -248,51 +304,66 @@ def _solve_progress_guard_qp(
         (-lambda_d0, lambda_d0 * lambda_i0, 1.0 - kappa - lambda_d0),
     ]
     if any(not all(math.isfinite(v) for v in row) for row in constraints):
-        return None
+        return ProgressGuardResult(None, None, "numerical_failure")
 
     tol = 1e-9
+    saw_nonfinite_candidate = False
 
     def feasible(qd: float, qi: float) -> bool:
         return all(a_q * qd + b_q * qi <= rhs + tol for a_q, b_q, rhs in constraints)
 
     candidates: list[tuple[float, float]] = []
-    if feasible(qd_raw, qi_raw):
-        candidates.append((qd_raw, qi_raw))
+
+    def add_candidate(qd: float, qi: float) -> None:
+        nonlocal saw_nonfinite_candidate
+        if not (math.isfinite(qd) and math.isfinite(qi)):
+            saw_nonfinite_candidate = True
+            return
+        if feasible(qd, qi):
+            candidates.append((qd, qi))
+
+    add_candidate(qd_raw, qi_raw)
 
     for a_q, b_q, rhs in constraints:
         denom = a_q * a_q + b_q * b_q
         if denom <= 1e-30:
             continue
         offset = (a_q * qd_raw + b_q * qi_raw - rhs) / denom
-        qd = qd_raw - offset * a_q
-        qi = qi_raw - offset * b_q
-        if feasible(qd, qi):
-            candidates.append((qd, qi))
+        add_candidate(qd_raw - offset * a_q, qi_raw - offset * b_q)
 
     for i, (a1, b1, r1) in enumerate(constraints):
         for a2, b2, r2 in constraints[i + 1 :]:
             det = a1 * b2 - a2 * b1
             if abs(det) <= 1e-30:
                 continue
-            qd = (r1 * b2 - b1 * r2) / det
-            qi = (a1 * r2 - r1 * a2) / det
-            if feasible(qd, qi):
-                candidates.append((qd, qi))
+            add_candidate(
+                (r1 * b2 - b1 * r2) / det,
+                (a1 * r2 - r1 * a2) / det,
+            )
 
     if not candidates:
-        return None
+        if saw_nonfinite_candidate:
+            return ProgressGuardResult(None, None, "numerical_failure")
+        return ProgressGuardResult(None, None, "infeasible")
 
     best: tuple[float, float] | None = None
     best_key: tuple[float, float, float] | None = None
     for qd, qi in candidates:
         if not (math.isfinite(qd) and math.isfinite(qi)):
+            saw_nonfinite_candidate = True
             continue
         score = (qd - qd_raw) ** 2 + (qi - qi_raw) ** 2
+        if not math.isfinite(score):
+            saw_nonfinite_candidate = True
+            continue
         key = (score, qd, qi)
         if best_key is None or key < best_key:
             best_key = key
             best = (qd, qi)
-    return best
+
+    if best is None:
+        return ProgressGuardResult(None, None, "numerical_failure")
+    return ProgressGuardResult(best[0], best[1], "feasible")
 
 
 def _progress_guard_coefficients(
@@ -401,6 +472,16 @@ def compute_gradient_statistics(
         "gate_070",
     ):
         raise ValueError(f"Unknown compensation strategy: {strategy!r}")
+    if strategy in NEW_STRATEGIES and delta_d != delta_i:
+        raise ValueError(
+            f"strategy {strategy!r} requires delta_d == delta_i; "
+            f"got delta_d={delta_d!r}, delta_i={delta_i!r}."
+        )
+    if strategy in NEW_STRATEGIES and max_abs_cosine is not None:
+        raise ValueError(
+            f"strategy {strategy!r} does not support legacy max_abs_cosine; "
+            "use the gate_070 strategy or a legacy strategy explicitly."
+        )
     if strategy != "midpoint" and (delta_d <= 0.0 or delta_i <= 0.0):
         raise ValueError(
             "delta_d and delta_i must be positive for lower_bound, progress_guard, "
@@ -479,6 +560,9 @@ def compute_gradient_statistics(
         )
 
     if strategy == "gate_070" and bool(cosine.abs() >= 0.7):
+        raw_lambda_direction, raw_lambda_interval = _raw_bgc_coefficients(
+            a, b, c, delta_d=delta_d, delta_i=delta_i
+        )
         return _zero_statistics(
             reference,
             strategy=strategy,
@@ -493,8 +577,15 @@ def compute_gradient_statistics(
             norm_direction=norm_direction,
             norm_interval=norm_interval,
             cosine=cosine,
+            raw_lambda_direction=raw_lambda_direction,
+            raw_lambda_interval=raw_lambda_interval,
+            coefficients_finite=bool(
+                torch.isfinite(raw_lambda_direction) and torch.isfinite(raw_lambda_interval)
+            ),
+            lb_feasibility_applicable=False,
+            lb_interval_feasible=None,
             gate_triggered=True,
-            gate_changed_output=bool(c < 0.0),
+            gate_changed_output=False,
         )
 
     if max_abs_cosine is not None and cosine.abs() >= max_abs_cosine:
@@ -546,6 +637,9 @@ def compute_gradient_statistics(
     )
 
     coefficient_clipped = False
+    coefficients_finite = True
+    lb_feasibility_applicable = True
+    lb_interval_feasible: bool | None = True
     pg_feasible: bool | None = None
     pg_status = ""
 
@@ -580,9 +674,19 @@ def compute_gradient_statistics(
     elif strategy == "unprotected":
         lambda_direction = raw_lambda_direction
         lambda_interval = raw_lambda_interval
+        coefficients_finite = bool(
+            torch.isfinite(raw_lambda_direction) and torch.isfinite(raw_lambda_interval)
+        )
+        lb_feasibility_applicable = False
+        lb_interval_feasible = None
     elif strategy == "gate_070":
         lambda_direction = raw_lambda_direction
         lambda_interval = raw_lambda_interval
+        coefficients_finite = bool(
+            torch.isfinite(raw_lambda_direction) and torch.isfinite(raw_lambda_interval)
+        )
+        lb_feasibility_applicable = False
+        lb_interval_feasible = None
     elif strategy == "lb_clip":
         lambda_direction = torch.clamp(raw_lambda_direction, min=lower_direction, max=upper_direction)
         lambda_interval = torch.clamp(raw_lambda_interval, min=lower_interval, max=upper_interval)
@@ -591,7 +695,7 @@ def compute_gradient_statistics(
         )
     elif strategy in ("progress_guard_qp_020", "progress_guard_qp_050"):
         kappa = 0.2 if strategy == "progress_guard_qp_020" else 0.5
-        selected = _solve_progress_guard_qp(
+        solution = _solve_progress_guard_qp(
             float(a),
             float(b),
             float(c),
@@ -599,7 +703,7 @@ def compute_gradient_statistics(
             delta_d=delta_d,
             delta_i=delta_i,
         )
-        if selected is None:
+        if solution.status != "feasible":
             return _zero_statistics(
                 reference,
                 strategy=strategy,
@@ -614,10 +718,19 @@ def compute_gradient_statistics(
                 norm_direction=norm_direction,
                 norm_interval=norm_interval,
                 cosine=cosine,
-                pg_feasible=False,
-                pg_status="infeasible",
+                raw_lambda_direction=raw_lambda_direction,
+                raw_lambda_interval=raw_lambda_interval,
+                coefficients_finite=bool(
+                    torch.isfinite(raw_lambda_direction)
+                    and torch.isfinite(raw_lambda_interval)
+                ),
+                lb_feasibility_applicable=True,
+                lb_interval_feasible=False,
+                pg_feasible=(False if solution.status == "infeasible" else None),
+                pg_status=solution.status,
             )
-        q_d, q_i = selected
+        assert solution.q_direction is not None and solution.q_interval is not None
+        q_d, q_i = solution.q_direction, solution.q_interval
         lambda_direction = lower_direction * q_d
         lambda_interval = lower_interval * q_i
         pg_feasible = True
@@ -684,6 +797,9 @@ def compute_gradient_statistics(
         raw_lambda_direction=raw_lambda_direction,
         raw_lambda_interval=raw_lambda_interval,
         coefficient_clipped=coefficient_clipped,
+        coefficients_finite=coefficients_finite,
+        lb_feasibility_applicable=lb_feasibility_applicable,
+        lb_interval_feasible=lb_interval_feasible,
         pg_feasible=pg_feasible,
         pg_status=pg_status,
     )
@@ -765,6 +881,35 @@ def combine_gradients(
         )
         for direction, interval in _iter_gradient_pairs(grad_direction, grad_interval)
     ]
+
+    if stats.gate_triggered and stats.conflict and stats.raw_lambda_direction is not None:
+        unprotected = [
+            _combine_pair(
+                direction,
+                interval,
+                mode=mode,
+                lambda_direction=stats.raw_lambda_direction,
+                lambda_interval=stats.raw_lambda_interval,
+                nonfinite=False,
+                compensation_applied=True,
+                fallback_to_original=False,
+            )
+            for direction, interval in _iter_gradient_pairs(grad_direction, grad_interval)
+        ]
+        changed = False
+        for gated, raw in zip(combined, unprotected):
+            if gated is None or raw is None:
+                changed = changed or (gated is not raw)
+                continue
+            if not torch.allclose(
+                gated,
+                raw,
+                rtol=GATE_OUTPUT_RTOL,
+                atol=GATE_OUTPUT_ATOL,
+            ):
+                changed = True
+                break
+        stats.gate_changed_output = changed
 
     if any(total is not None and not bool(torch.isfinite(total).all()) for total in combined):
         combined = [None if total is None else torch.zeros_like(total) for total in combined]
@@ -861,6 +1006,8 @@ class GradientCompensationMonitor:
         self.gate_triggered_steps = 0
         self.gate_changed_steps = 0
         self.pg_infeasible_steps = 0
+        self.pg_invalid_input_steps = 0
+        self.pg_numerical_failure_steps = 0
 
     def update(self, stats: GradientStatistics) -> dict[str, torch.Tensor]:
         self.total_steps += 1
@@ -874,6 +1021,8 @@ class GradientCompensationMonitor:
         self.gate_triggered_steps += int(stats.gate_triggered)
         self.gate_changed_steps += int(stats.gate_changed_output)
         self.pg_infeasible_steps += int(stats.pg_feasible is False)
+        self.pg_invalid_input_steps += int(stats.pg_status == "invalid_input")
+        self.pg_numerical_failure_steps += int(stats.pg_status == "numerical_failure")
         device = stats.dot.device
         conflict_denominator = max(self.conflict_steps, 1)
         return {
@@ -888,6 +1037,8 @@ class GradientCompensationMonitor:
             "gate_trigger_rate": torch.as_tensor(self.gate_triggered_steps / self.total_steps, device=device),
             "gate_changed_output_rate": torch.as_tensor(self.gate_changed_steps / self.total_steps, device=device),
             "pg_infeasible_rate": torch.as_tensor(self.pg_infeasible_steps / self.total_steps, device=device),
+            "pg_invalid_input_rate": torch.as_tensor(self.pg_invalid_input_steps / self.total_steps, device=device),
+            "pg_numerical_failure_rate": torch.as_tensor(self.pg_numerical_failure_steps / self.total_steps, device=device),
         }
 
 

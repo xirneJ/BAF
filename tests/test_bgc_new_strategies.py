@@ -100,8 +100,9 @@ def test_progress_guard_qp_degenerate_singleton_feasible_set():
         solution = _solve_progress_guard_qp(
             1.0, 1.0, -r, kappa=kappa, delta_d=0.1, delta_i=0.1
         )
-        assert solution is not None
-        q_d, q_i = solution
+        assert solution.status == "feasible"
+        q_d, q_i = solution.q_direction, solution.q_interval
+        assert q_d is not None and q_i is not None
         assert q_d == pytest.approx(1.0 / (r * r), rel=1e-9)
         assert q_i == pytest.approx(1.0 / (r * r), rel=1e-9)
 
@@ -112,8 +113,9 @@ def test_progress_guard_qp_boundary_projection_when_raw_proposal_is_outside():
     solution = _solve_progress_guard_qp(
         1.0, 1.0, c, kappa=0.2, delta_d=2.0, delta_i=2.0
     )
-    assert solution is not None
-    q_d, q_i = solution
+    assert solution.status == "feasible"
+    q_d, q_i = solution.q_direction, solution.q_interval
+    assert q_d is not None and q_i is not None
     assert 1.0 <= q_d <= qmax + 1e-9
     assert 1.0 <= q_i <= qmax + 1e-9
 
@@ -233,3 +235,93 @@ def test_new_strategies_are_reachable_through_accumulator_finalize():
         )
         assert stats.strategy == strategy
         assert local_theta.grad is not None
+
+
+def test_progress_guard_qmax_intermediate_overflow_but_finite_result():
+    solution = _solve_progress_guard_qp(
+        1e200, 1e200, -1e199, kappa=0.2, delta_d=0.1, delta_i=0.1
+    )
+    assert solution.status == "feasible"
+    assert solution.q_direction == pytest.approx(1.1, rel=1e-12)
+    assert solution.q_interval == pytest.approx(1.1, rel=1e-12)
+
+
+def test_progress_guard_huge_qmax_is_feasible_and_deterministic():
+    first = _solve_progress_guard_qp(
+        1.0, 1.0, -1e-6, kappa=0.2, delta_d=0.1, delta_i=0.1
+    )
+    second = _solve_progress_guard_qp(
+        1.0, 1.0, -1e-6, kappa=0.2, delta_d=0.1, delta_i=0.1
+    )
+    assert first.status == "feasible"
+    assert second.status == "feasible"
+    assert first.q_direction == second.q_direction
+    assert first.q_interval == second.q_interval
+
+
+def test_progress_guard_distinguishes_empty_invalid_and_numerical_failure():
+    empty = _solve_progress_guard_qp(
+        1.0, 1.0, -0.99, kappa=0.5, delta_d=0.1, delta_i=0.1
+    )
+    invalid = _solve_progress_guard_qp(
+        1.0, 1.0, 0.1, kappa=0.2, delta_d=0.1, delta_i=0.1
+    )
+    numerical = _solve_progress_guard_qp(
+        1.0, 1.0, -1e-200, kappa=0.2, delta_d=0.1, delta_i=0.1
+    )
+    nonfinite = _solve_progress_guard_qp(
+        math.inf, 1.0, -0.1, kappa=0.2, delta_d=0.1, delta_i=0.1
+    )
+
+    assert empty.status == "infeasible"
+    assert invalid.status == "invalid_input"
+    assert numerical.status == "numerical_failure"
+    assert nonfinite.status == "invalid_input"
+
+
+def test_unprotected_reports_lb_feasibility_not_applicable():
+    gd, gi = _grads([1.0, 0.0], [-0.99, math.sqrt(1.0 - 0.99**2)])
+    stats = compute_gradient_statistics(
+        gd, gi, strategy="unprotected", delta_d=0.5, delta_i=0.5
+    )
+
+    assert stats.coefficients_finite is True
+    assert stats.lb_feasibility_applicable is False
+    assert stats.lb_interval_feasible is None
+    assert stats.coefficients_feasible is False
+
+
+def test_new_strategy_mismatched_delta_is_rejected():
+    gd, gi = _grads([1.0, 0.0], [-0.5, 1.0])
+    with pytest.raises(ValueError, match="delta_d == delta_i"):
+        compute_gradient_statistics(
+            gd, gi, strategy="unprotected", delta_d=0.1, delta_i=0.2
+        )
+
+
+def test_new_strategy_rejects_legacy_max_abs_cosine():
+    gd, gi = _grads([1.0, 0.0], [-0.5, 1.0])
+    with pytest.raises(ValueError, match="legacy max_abs_cosine"):
+        compute_gradient_statistics(
+            gd,
+            gi,
+            strategy="progress_guard_qp_020",
+            delta_d=0.1,
+            delta_i=0.1,
+            max_abs_cosine=0.5,
+        )
+
+
+def test_legacy_strategy_still_accepts_max_abs_cosine():
+    gd, gi = _grads([1.0, 0.0], [-0.5, 1.0])
+    total, stats = combine_gradients(
+        gd,
+        gi,
+        mode="bgc",
+        strategy="lower_bound",
+        delta_d=0.1,
+        delta_i=0.1,
+        max_abs_cosine=0.1,
+    )
+    assert stats.fallback_to_original is True
+    torch.testing.assert_close(total[0], gd[0] + gi[0])
