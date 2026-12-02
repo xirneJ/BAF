@@ -419,6 +419,57 @@ def stable_config_hash(config: Any) -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
+def _state_equal(left: Any, right: Any) -> bool:
+    if isinstance(left, torch.Tensor) or isinstance(right, torch.Tensor):
+        return (
+            isinstance(left, torch.Tensor)
+            and isinstance(right, torch.Tensor)
+            and left.shape == right.shape
+            and torch.equal(left, right)
+        )
+    if isinstance(left, np.ndarray) or isinstance(right, np.ndarray):
+        return (
+            isinstance(left, np.ndarray)
+            and isinstance(right, np.ndarray)
+            and np.array_equal(left, right)
+        )
+    if isinstance(left, dict) and isinstance(right, dict):
+        return set(left) == set(right) and all(
+            _state_equal(left[key], right[key]) for key in left
+        )
+    if isinstance(left, (list, tuple)) and isinstance(right, (list, tuple)):
+        return len(left) == len(right) and all(
+            _state_equal(a, b) for a, b in zip(left, right)
+        )
+    return left == right
+
+
+def non_adam_state_signature(snapshot: dict[str, Any]) -> dict[str, Any]:
+    """Return the branch-relevant state that must match between I1 and I2."""
+    optimizer = snapshot.get("optimizer") or {}
+    return {
+        "net": snapshot.get("net"),
+        "ema": snapshot.get("ema"),
+        "lr_scheduler": snapshot.get("lr_scheduler"),
+        "grad_scaler": snapshot.get("grad_scaler"),
+        "stats": snapshot.get("stats"),
+        "data_state": snapshot.get("data_state"),
+        "rng_states": snapshot.get("rng_states"),
+        "optimizer_param_groups": optimizer.get("param_groups"),
+    }
+
+
+def assert_non_adam_state_equal(
+    left: dict[str, Any], right: dict[str, Any]
+) -> None:
+    left_signature = non_adam_state_signature(left)
+    right_signature = non_adam_state_signature(right)
+    if not _state_equal(left_signature, right_signature):
+        raise ResumePolicyError(
+            "I1/I2 non-Adam state differs; the two branches are not comparable."
+        )
+
+
 def write_json_temp(path: str, payload: dict[str, Any]) -> None:
     parent = os.path.dirname(os.path.abspath(path))
     os.makedirs(parent, exist_ok=True)

@@ -234,10 +234,17 @@ def test_i1_i2_branch_consistency_and_source_checkpoint_immutability(tmp_path):
 
     snap_i1, _ = rp.read_checkpoint_file(checkpoint_path, require_manifest=True)
     snap_i2, _ = rp.read_checkpoint_file(checkpoint_path, require_manifest=True)
+    rp.assert_non_adam_state_equal(snap_i1, snap_i2)
     assert snap_i1["net"].keys() == snap_i2["net"].keys()
     assert snap_i1["ema"].keys() == snap_i2["ema"].keys()
     assert snap_i1["checkpoint_meta"]["checkpoint_id"] == snap_i2["checkpoint_meta"]["checkpoint_id"]
     assert rp._sha256_file(checkpoint_path) == before
+
+    corrupted = copy.deepcopy(snap_i2)
+    first_key = next(iter(corrupted["net"]))
+    corrupted["net"][first_key] = corrupted["net"][first_key] + 1
+    with pytest.raises(rp.ResumePolicyError):
+        rp.assert_non_adam_state_equal(snap_i1, corrupted)
 
 
 def test_missing_rng_or_data_state_fails_required_restore(tmp_path):

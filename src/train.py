@@ -228,6 +228,8 @@ def train(cfg: DictConfig):
 
         # Maybe update the EMA.
         ema_beta, net_named_parameters, ema_named_parameters = update_ema(cfg, nets.net, nets.ema, stats, net_named_parameters, ema_named_parameters) if should_update_ema and cfg.model.use_ema else (1.0, None, None)
+        if should_update_ema and cfg.model.use_ema:
+            stats.ema_updates += 1
 
         with torch.profiler.record_function('stats_log_and_update'):
             # Let's save some stats

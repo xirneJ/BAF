@@ -439,6 +439,7 @@ def save_snapshot(cfg, nets: Nets, optimizers: Optimizers, data: Data, stats: lo
         'successful_updates': int(getattr(stats, 'successful_updates', 0)),
         'attempts': int(getattr(stats, 'attempts', 0)),
         'next_attempt_id': int(getattr(stats, 'next_attempt_id', 0)),
+        'ema_updates': int(getattr(stats, 'ema_updates', 0)),
         'cur_step': int(getattr(stats, 'cur_step', 0)),
         'delta': _delta_from_cfg(cfg),
     }
@@ -451,6 +452,7 @@ def save_snapshot(cfg, nets: Nets, optimizers: Optimizers, data: Data, stats: lo
         'successful_updates': int(getattr(stats, 'successful_updates', 0)),
         'attempts': int(getattr(stats, 'attempts', 0)),
         'next_attempt_id': int(getattr(stats, 'next_attempt_id', 0)),
+        'ema_updates': int(getattr(stats, 'ema_updates', 0)),
     }
 
     if dist.is_main_process():
