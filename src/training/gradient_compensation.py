@@ -522,10 +522,23 @@ def compute_gradient_statistics(
 
     norm_direction = a.sqrt()
     norm_interval = b.sqrt()
-    gradient_product = norm_direction * norm_interval
-    cosine = (c / (gradient_product + eps)).clamp(min=-1.0, max=1.0)
-
-    if gradient_product <= eps:
+    if not bool(
+        torch.isfinite(a)
+        and torch.isfinite(b)
+        and torch.isfinite(c)
+        and torch.isfinite(norm_direction)
+        and torch.isfinite(norm_interval)
+    ):
+        return _zero_statistics(
+            reference,
+            strategy=strategy,
+            conflict=False,
+            opposed=False,
+            nonfinite=True,
+            coefficients_feasible=False,
+            update_skipped=True,
+        )
+    if norm_direction == 0.0 or norm_interval == 0.0:
         return _zero_statistics(
             reference,
             strategy=strategy,
@@ -537,10 +550,24 @@ def compute_gradient_statistics(
             dot=c,
             norm_direction=norm_direction,
             norm_interval=norm_interval,
-            cosine=cosine,
         )
+    gradient_product = norm_direction * norm_interval
+    if bool(torch.isfinite(gradient_product)) and gradient_product <= eps:
+        return _zero_statistics(
+            reference,
+            strategy=strategy,
+            conflict=False,
+            opposed=False,
+            nonfinite=False,
+            coefficients_feasible=True,
+            update_skipped=False,
+            dot=c,
+            norm_direction=norm_direction,
+            norm_interval=norm_interval,
+        )
+    cosine = ((c / norm_direction) / norm_interval).clamp(min=-1.0, max=1.0)
 
-    conflict = bool(c < -conflict_tol * gradient_product)
+    conflict = bool(cosine < -conflict_tol)
     if not conflict:
         gate_triggered = strategy == "gate_070" and bool(cosine.abs() >= 0.7)
         return _zero_statistics(
@@ -571,7 +598,7 @@ def compute_gradient_statistics(
             nonfinite=False,
             coefficients_feasible=False,
             update_skipped=False,
-            compensation_infeasible=True,
+            compensation_infeasible=False,
             fallback_to_original=True,
             dot=c,
             norm_direction=norm_direction,
@@ -597,7 +624,7 @@ def compute_gradient_statistics(
             nonfinite=False,
             coefficients_feasible=False,
             update_skipped=False,
-            compensation_infeasible=True,
+            compensation_infeasible=False,
             fallback_to_original=True,
             dot=c,
             norm_direction=norm_direction,
@@ -712,7 +739,7 @@ def compute_gradient_statistics(
                 nonfinite=False,
                 coefficients_feasible=False,
                 update_skipped=False,
-                compensation_infeasible=True,
+                compensation_infeasible=(solution.status == "infeasible"),
                 fallback_to_original=True,
                 dot=c,
                 norm_direction=norm_direction,
@@ -748,7 +775,7 @@ def compute_gradient_statistics(
             nonfinite=False,
             coefficients_feasible=False,
             update_skipped=False,
-            compensation_infeasible=True,
+            compensation_infeasible=False,
             fallback_to_original=True,
             dot=c,
             norm_direction=norm_direction,
@@ -756,6 +783,9 @@ def compute_gradient_statistics(
             cosine=cosine,
             raw_lambda_direction=raw_lambda_direction,
             raw_lambda_interval=raw_lambda_interval,
+            coefficients_finite=False,
+            lb_feasibility_applicable=False,
+            lb_interval_feasible=None,
             pg_feasible=pg_feasible,
             pg_status=pg_status,
         )
@@ -856,6 +886,11 @@ def combine_gradients(
 ) -> tuple[list[torch.Tensor | None], GradientStatistics]:
     """Construct one update direction from two shared-parameter gradients."""
 
+    if strategy in NEW_STRATEGIES and mode != "bgc":
+        raise ValueError(
+            f"strategy {strategy!r} requires mode='bgc'; got mode={mode!r}."
+        )
+
     stats = compute_gradient_statistics(
         grad_direction,
         grad_interval,
@@ -916,9 +951,16 @@ def combine_gradients(
         stats.nonfinite = True
         stats.update_skipped = True
         stats.coefficients_feasible = False
+        stats.coefficients_finite = False
+        stats.lb_feasibility_applicable = False
+        stats.lb_interval_feasible = None
         stats.compensation_applied = False
-        stats.compensation_infeasible = True
+        stats.compensation_infeasible = False
         stats.fallback_to_original = False
+        stats.gate_changed_output = False
+        if stats.strategy in ("progress_guard_qp_020", "progress_guard_qp_050"):
+            stats.pg_feasible = None
+            stats.pg_status = "numerical_failure"
         stats.lambda_direction = stats.lambda_direction.new_zeros(())
         stats.lambda_interval = stats.lambda_interval.new_zeros(())
 

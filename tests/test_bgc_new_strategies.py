@@ -89,6 +89,7 @@ def test_progress_guard_qp_empty_set_falls_back():
 
     assert stats.pg_feasible is False
     assert stats.pg_status == "infeasible"
+    assert stats.compensation_infeasible is True
     assert stats.compensation_applied is False
     assert stats.fallback_to_original is True
     assert float(stats.lambda_direction) == 0.0
@@ -325,3 +326,59 @@ def test_legacy_strategy_still_accepts_max_abs_cosine():
     )
     assert stats.fallback_to_original is True
     torch.testing.assert_close(total[0], gd[0] + gi[0])
+
+
+def test_public_gradient_stats_overflow_returns_nonfinite_without_nan():
+    gd, gi = _grads([1e200, 0.0], [-1e200, 0.0])
+    total, stats = combine_gradients(
+        gd,
+        gi,
+        mode="bgc",
+        strategy="progress_guard_qp_020",
+        delta_d=0.1,
+        delta_i=0.1,
+    )
+
+    assert stats.nonfinite is True
+    assert stats.update_skipped is True
+    assert stats.compensation_applied is False
+    assert stats.compensation_infeasible is False
+    assert stats.coefficients_finite is False
+    assert stats.coefficients_feasible is False
+    assert stats.lb_feasibility_applicable is False
+    assert stats.lb_interval_feasible is None
+    assert torch.isfinite(total[0]).all()
+
+
+def test_compensation_infeasible_is_false_for_gate_and_numerical_like_paths():
+    gd, gi = _grads([1.0, 0.0], [-0.8, 0.6])
+    _, gate_stats = combine_gradients(
+        gd,
+        gi,
+        mode="bgc",
+        strategy="gate_070",
+        delta_d=0.1,
+        delta_i=0.1,
+    )
+    assert gate_stats.gate_triggered is True
+    assert gate_stats.compensation_infeasible is False
+
+
+def test_new_strategies_require_bgc_mode():
+    gd, gi = _grads([1.0, 0.0], [-0.5, 1.0])
+    for strategy in (
+        "unprotected",
+        "lb_clip",
+        "progress_guard_qp_020",
+        "progress_guard_qp_050",
+        "gate_070",
+    ):
+        with pytest.raises(ValueError, match="requires mode='bgc'"):
+            combine_gradients(
+                gd,
+                gi,
+                mode="joint",
+                strategy=strategy,
+                delta_d=0.1,
+                delta_i=0.1,
+            )
