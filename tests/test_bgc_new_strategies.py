@@ -106,6 +106,25 @@ def test_progress_guard_qp_degenerate_singleton_feasible_set():
         assert q_i == pytest.approx(1.0 / (r * r), rel=1e-9)
 
 
+def test_progress_guard_qp_boundary_projection_when_raw_proposal_is_outside():
+    c = -0.9
+    qmax = 1.0 / (c * c)
+    solution = _solve_progress_guard_qp(
+        1.0, 1.0, c, kappa=0.2, delta_d=2.0, delta_i=2.0
+    )
+    assert solution is not None
+    q_d, q_i = solution
+    assert 1.0 <= q_d <= qmax + 1e-9
+    assert 1.0 <= q_i <= qmax + 1e-9
+
+    lambda_d0 = -c
+    lambda_i0 = -c
+    p_d = 1.0 + lambda_i0 * (q_i - 1.0 - lambda_d0 * q_d)
+    p_i = 1.0 + lambda_d0 * (q_d - 1.0 - lambda_i0 * q_i)
+    assert p_d >= 0.2 - 1e-9
+    assert p_i >= 0.2 - 1e-9
+
+
 def test_progress_guard_qp_deterministic():
     gd, gi = _grads([1.0, 0.0], [-0.5, 1.0])
     first = compute_gradient_statistics(
