@@ -74,6 +74,7 @@ class GradientStatistics:
     coefficients_finite: bool = False
     lb_feasibility_applicable: bool = False
     lb_interval_feasible: bool | None = None
+    combined_finite: bool = True
     gate_triggered: bool = False
     gate_changed_output: bool = False
     pg_feasible: bool | None = None
@@ -137,6 +138,7 @@ def _zero_statistics(
     coefficients_finite: bool = False,
     lb_feasibility_applicable: bool = False,
     lb_interval_feasible: bool | None = None,
+    combined_finite: bool = True,
     gate_triggered: bool = False,
     gate_changed_output: bool = False,
     pg_feasible: bool | None = None,
@@ -167,6 +169,7 @@ def _zero_statistics(
         coefficients_finite=coefficients_finite,
         lb_feasibility_applicable=lb_feasibility_applicable,
         lb_interval_feasible=lb_interval_feasible,
+        combined_finite=combined_finite,
         gate_triggered=gate_triggered,
         gate_changed_output=gate_changed_output,
         pg_feasible=pg_feasible,
@@ -189,6 +192,7 @@ def _applied_statistics(
     coefficients_finite: bool = True,
     lb_feasibility_applicable: bool = True,
     lb_interval_feasible: bool | None = True,
+    combined_finite: bool = True,
     gate_triggered: bool = False,
     gate_changed_output: bool = False,
     pg_feasible: bool | None = None,
@@ -221,6 +225,7 @@ def _applied_statistics(
         coefficients_finite=coefficients_finite,
         lb_feasibility_applicable=lb_feasibility_applicable,
         lb_interval_feasible=lb_interval_feasible,
+        combined_finite=combined_finite,
         gate_triggered=gate_triggered,
         gate_changed_output=gate_changed_output,
         pg_feasible=pg_feasible,
@@ -504,6 +509,7 @@ def compute_gradient_statistics(
             nonfinite=True,
             coefficients_feasible=False,
             update_skipped=True,
+            combined_finite=False,
         )
 
     zero = _zero_scalar(reference)
@@ -537,6 +543,7 @@ def compute_gradient_statistics(
             nonfinite=True,
             coefficients_feasible=False,
             update_skipped=True,
+            combined_finite=False,
         )
     if norm_direction == 0.0 or norm_interval == 0.0:
         return _zero_statistics(
@@ -951,16 +958,11 @@ def combine_gradients(
         stats.nonfinite = True
         stats.update_skipped = True
         stats.coefficients_feasible = False
-        stats.coefficients_finite = False
-        stats.lb_feasibility_applicable = False
-        stats.lb_interval_feasible = None
+        stats.combined_finite = False
         stats.compensation_applied = False
         stats.compensation_infeasible = False
         stats.fallback_to_original = False
         stats.gate_changed_output = False
-        if stats.strategy in ("progress_guard_qp_020", "progress_guard_qp_050"):
-            stats.pg_feasible = None
-            stats.pg_status = "numerical_failure"
         stats.lambda_direction = stats.lambda_direction.new_zeros(())
         stats.lambda_interval = stats.lambda_interval.new_zeros(())
 

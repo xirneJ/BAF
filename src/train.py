@@ -676,6 +676,7 @@ def compute_gradients(cfg, net_dp, data: Data, stats, loss_fn, grad_scaler, devi
                 float(gc_stats.lb_interval_feasible) if gc_stats.lb_interval_feasible is not None else -1.0,
                 device=gc_stats.dot.device,
             ),
+            'combined_finite': torch.as_tensor(float(gc_stats.combined_finite), device=gc_stats.dot.device),
             'gate_triggered': torch.as_tensor(float(gc_stats.gate_triggered), device=gc_stats.dot.device),
             'gate_changed_output': torch.as_tensor(float(gc_stats.gate_changed_output), device=gc_stats.dot.device),
             'pg_feasible': torch.as_tensor(float(gc_stats.pg_feasible) if gc_stats.pg_feasible is not None else -1.0, device=gc_stats.dot.device),

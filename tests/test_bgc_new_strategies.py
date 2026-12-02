@@ -4,6 +4,7 @@ import pytest
 import torch
 from torch import nn
 
+from src.training import gradient_compensation as gc_module
 from src.training.gradient_compensation import (
     GradientCompensationAccumulator,
     _solve_progress_guard_qp,
@@ -343,11 +344,62 @@ def test_public_gradient_stats_overflow_returns_nonfinite_without_nan():
     assert stats.update_skipped is True
     assert stats.compensation_applied is False
     assert stats.compensation_infeasible is False
+    assert stats.combined_finite is False
     assert stats.coefficients_finite is False
     assert stats.coefficients_feasible is False
     assert stats.lb_feasibility_applicable is False
     assert stats.lb_interval_feasible is None
     assert torch.isfinite(total[0]).all()
+
+
+def test_nonfinite_final_merge_does_not_overwrite_pg_solver_diagnostics(monkeypatch):
+    gd, gi = _grads([1.0, 0.0], [-0.5, 1.0])
+
+    def fake_combine(*args, **kwargs):
+        direction = args[0]
+        return torch.full_like(direction, float("inf"))
+
+    monkeypatch.setattr(gc_module, "_combine_pair", fake_combine)
+    total, stats = combine_gradients(
+        gd,
+        gi,
+        mode="bgc",
+        strategy="progress_guard_qp_020",
+        delta_d=0.1,
+        delta_i=0.1,
+    )
+
+    assert stats.pg_feasible is True
+    assert stats.pg_status == "feasible"
+    assert stats.coefficients_finite is True
+    assert stats.lb_feasibility_applicable is True
+    assert stats.lb_interval_feasible is True
+    assert stats.combined_finite is False
+    assert stats.nonfinite is True
+    assert stats.update_skipped is True
+    assert torch.isfinite(total[0]).all()
+
+
+def test_public_gradient_stats_tiny_and_huge_boundaries():
+    tiny_d, tiny_i = _grads([1e-30, -1e-30], [-1e-30, 1e-30])
+    tiny_total, tiny_stats = combine_gradients(
+        tiny_d, tiny_i, mode="bgc", strategy="progress_guard_qp_020",
+        delta_d=0.1, delta_i=0.1,
+    )
+    assert tiny_stats.nonfinite is False
+    assert tiny_stats.conflict is False
+    assert tiny_stats.combined_finite is True
+    assert torch.isfinite(tiny_total[0]).all()
+
+    huge_d, huge_i = _grads([1e200, 0.0], [-1e200, 0.0])
+    huge_total, huge_stats = combine_gradients(
+        huge_d, huge_i, mode="bgc", strategy="progress_guard_qp_020",
+        delta_d=0.1, delta_i=0.1,
+    )
+    assert huge_stats.nonfinite is True
+    assert huge_stats.combined_finite is False
+    assert huge_stats.update_skipped is True
+    assert torch.isfinite(huge_total[0]).all()
 
 
 def test_compensation_infeasible_is_false_for_gate_and_numerical_like_paths():
