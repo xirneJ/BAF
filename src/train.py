@@ -657,6 +657,8 @@ def compute_gradients(cfg, net_dp, data: Data, stats, loss_fn, grad_scaler, devi
             'gi_norm': gc_stats.norm_interval,
             'lambda_d': gc_stats.lambda_direction,
             'lambda_i': gc_stats.lambda_interval,
+            'raw_lambda_d': gc_stats.raw_lambda_direction if gc_stats.raw_lambda_direction is not None else gc_stats.lambda_direction,
+            'raw_lambda_i': gc_stats.raw_lambda_interval if gc_stats.raw_lambda_interval is not None else gc_stats.lambda_interval,
             'gd_dot_dtotal': gc_stats.total_dot_direction,
             'gi_dot_dtotal': gc_stats.total_dot_interval,
             'conflict': torch.as_tensor(float(gc_stats.conflict), device=gc_stats.dot.device),
@@ -667,6 +669,10 @@ def compute_gradients(cfg, net_dp, data: Data, stats, loss_fn, grad_scaler, devi
             'compensation_applied': torch.as_tensor(float(gc_stats.compensation_applied), device=gc_stats.dot.device),
             'compensation_infeasible': torch.as_tensor(float(gc_stats.compensation_infeasible), device=gc_stats.dot.device),
             'fallback_to_original': torch.as_tensor(float(gc_stats.fallback_to_original), device=gc_stats.dot.device),
+            'coefficient_clipped': torch.as_tensor(float(gc_stats.coefficient_clipped), device=gc_stats.dot.device),
+            'gate_triggered': torch.as_tensor(float(gc_stats.gate_triggered), device=gc_stats.dot.device),
+            'gate_changed_output': torch.as_tensor(float(gc_stats.gate_changed_output), device=gc_stats.dot.device),
+            'pg_feasible': torch.as_tensor(float(gc_stats.pg_feasible) if gc_stats.pg_feasible is not None else -1.0, device=gc_stats.dot.device),
         }
         for metric_name, metric_value in bgc_metrics.items():
             losses_log_dict[f'BGC/{metric_name}'].append(metric_value.detach().reshape(1))
