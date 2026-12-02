@@ -23,6 +23,7 @@ from src.utils import misc, distributed as dist, config_utils, logging_utils, os
 from src.utils.os_utils import construct_class_by_name
 from src.structs import Nets, Optimizers, ResumeConfig, SnapshotConfig, DTYPE_STRING_TO_DTYPE, FSDP_STRATEGY_STRING_TO_FSDP_STRATEGY
 from src.data import Data
+from src.training import resume_policy as checkpoint_utils
 
 #----------------------------------------------------------------------------
 # Network/optimizer/etc initialization functions.
@@ -188,19 +189,70 @@ def init_net_fsdp2(net: torch.nn.Module, param_dtype: str=None, reduce_dtype: st
 #----------------------------------------------------------------------------
 # Snapshot saving, loading and miscellaneous functions.
 
+def _resume_cfg_get(cfg, name: str, default: Any) -> Any:
+    resume_cfg = getattr(cfg, 'training', {}).get('resume', None) if hasattr(cfg, 'training') else None
+    if resume_cfg is None:
+        return default
+    if isinstance(resume_cfg, dict):
+        return resume_cfg.get(name, default)
+    return getattr(resume_cfg, name, default)
+
+
 def load_states(cfg, nets: Nets, optimizers: Optimizers, resume_cfg: ResumeConfig, data: Optional[Data]=None) -> Union[None, dict[str, Any]]:
     if resume_cfg.ckpt_path is None:
         return None
 
-    # Load the snapshot
+    resume_cfg.validate_policy()
+    # Load the snapshot.
     dist.loginfo0(f'Resuming from "{resume_cfg.ckpt_path}"')
     misc.free_memory()
-    if not dist.is_main_process():
-        torch.distributed.barrier() # rank 0 goes first
-    with os_utils.open_path(resume_cfg.ckpt_path, verbose=dist.is_main_process()) as f:
-        snapshot = torch.load(f, map_location='cpu', weights_only=False) # Mapping to CPU to not keep 2 snapshots in GPU memory
-    if dist.is_main_process():
-        torch.distributed.barrier() # other ranks follow
+    manifest = None
+    if resume_cfg.requires_checkpoint_protocol:
+        snapshot, manifest = checkpoint_utils.read_checkpoint_file(
+            resume_cfg.ckpt_path, require_manifest=True
+        )
+        if resume_cfg.source_checkpoint_id is not None:
+            source_id = manifest.get('checkpoint_id') if manifest else None
+            if source_id != resume_cfg.source_checkpoint_id:
+                raise checkpoint_utils.ResumePolicyError(
+                    "Source checkpoint ID mismatch: expected "
+                    f"{resume_cfg.source_checkpoint_id}, got {source_id}."
+                )
+        if resume_cfg.source_checkpoint_sha256 is not None:
+            source_sha = manifest.get('checkpoint_sha256') if manifest else None
+            if source_sha != resume_cfg.source_checkpoint_sha256:
+                raise checkpoint_utils.CheckpointIntegrityError(
+                    "Source checkpoint SHA256 mismatch."
+                )
+    else:
+        if not dist.is_main_process():
+            torch.distributed.barrier() # rank 0 goes first
+        with os_utils.open_path(resume_cfg.ckpt_path, verbose=dist.is_main_process()) as f:
+            snapshot = torch.load(f, map_location='cpu', weights_only=False) # Mapping to CPU to not keep 2 snapshots in GPU memory
+        if dist.is_main_process():
+            torch.distributed.barrier() # other ranks follow
+
+    if resume_cfg.requires_checkpoint_protocol:
+        required = {'rng_states', 'data_state', 'checkpoint_meta'}
+        missing = required - set(snapshot)
+        if missing:
+            raise checkpoint_utils.CheckpointIntegrityError(
+                f"Checkpoint is missing required protocol fields: {sorted(missing)}."
+            )
+        meta = snapshot.get('checkpoint_meta') or {}
+        if meta.get('resume_protocol_version') != checkpoint_utils.CHECKPOINT_SCHEMA_VERSION:
+            raise checkpoint_utils.CheckpointIntegrityError(
+                "Checkpoint metadata does not declare the expected schema version."
+            )
+        if not isinstance(meta.get('optimizer_signature'), dict):
+            raise checkpoint_utils.CheckpointIntegrityError(
+                "Checkpoint metadata is missing optimizer_signature."
+            )
+        if meta.get('world_size') != dist.get_world_size():
+            raise checkpoint_utils.ResumePolicyError(
+                "Checkpoint world_size does not match the current runtime: "
+                f"checkpoint={meta.get('world_size')}, current={dist.get_world_size()}."
+            )
 
     # Load the state dicts.
     modules_to_load = {'net': nets.net, 'ema': nets.ema}
@@ -217,6 +269,13 @@ def load_states(cfg, nets: Nets, optimizers: Optimizers, resume_cfg: ResumeConfi
         load_module_state(cfg, module, snapshot, name, resume_cfg=replace(resume_cfg, allow_missing_keys_regex=allow_missing_keys_regex))
 
     if resume_cfg.whole_state:
+        meta = snapshot.get('checkpoint_meta') or {}
+        expected_optimizer_signature = meta.get('optimizer_signature')
+        if expected_optimizer_signature is not None:
+            checkpoint_utils.validate_optimizer_signature(
+                optimizers.optimizer, expected_optimizer_signature
+            )
+
         # Convert the optim state dict to the sharded one if needed.
         if snapshot.get('optimizer') is not None:
             optim_state_dict = snapshot['optimizer']
@@ -230,20 +289,61 @@ def load_states(cfg, nets: Nets, optimizers: Optimizers, resume_cfg: ResumeConfi
                         patch_fsdp_optim_state_dict_with_missing_params_(optim_state_dict, [k.replace('_fsdp_wrapped_module.', '') for k, p in nets.net.named_parameters() if p.requires_grad])
                     optim_state_dict = FSDP.optim_state_dict_to_load(optim_state_dict=optim_state_dict, model=nets.net, optim=optimizers.optimizer)
             if optim_state_dict is not None:
-                optimizers.optimizer.load_state_dict(optim_state_dict)
+                checkpoint_utils.load_optimizer_state(
+                    optimizers.optimizer,
+                    optim_state_dict,
+                    policy=resume_cfg.optimizer_state_policy,
+                )
         else:
+            if resume_cfg.requires_checkpoint_protocol:
+                raise checkpoint_utils.CheckpointIntegrityError(
+                    "Full-state resume requires an optimizer state_dict."
+                )
             assert resume_cfg.allow_missing_optim, f'Expected to find "optimizer" in the snapshot, but got {snapshot.keys()} instead.'
+
+        if resume_cfg.model_policy != "restore" or resume_cfg.ema_policy != "restore":
+            raise checkpoint_utils.ResumePolicyError("Only restore model/EMA policies are supported.")
+        if resume_cfg.scheduler_policy != "restore" or resume_cfg.grad_scaler_policy != "restore":
+            raise checkpoint_utils.ResumePolicyError("Only restore scheduler/scaler policies are supported.")
+
         if snapshot.get('lr_scheduler') is not None and optimizers.lr_scheduler is not None:
             optimizers.lr_scheduler.load_state_dict(snapshot['lr_scheduler'])
+        elif resume_cfg.requires_checkpoint_protocol and optimizers.lr_scheduler is not None:
+            raise checkpoint_utils.CheckpointIntegrityError(
+                "Full-state resume requires scheduler state."
+            )
         if snapshot.get('grad_scaler') is not None and optimizers.grad_scaler is not None:
             optimizers.grad_scaler.load_state_dict(snapshot['grad_scaler'])
+        elif resume_cfg.requires_checkpoint_protocol and optimizers.grad_scaler is not None:
+            raise checkpoint_utils.CheckpointIntegrityError(
+                "Full-state resume requires GradScaler state while GradScaler is enabled."
+            )
 
-        if snapshot.get('dataloader') is not None and data is not None and hasattr(data.dataloader, 'load_state_dict'):
+        if resume_cfg.data_policy == "restore":
+            if data is None:
+                raise checkpoint_utils.UnsupportedStateError(
+                    "data_policy='restore' requires a data object."
+                )
+            checkpoint_utils.restore_data_state(
+                data, snapshot.get('data_state'), required=True
+            )
+        elif snapshot.get('dataloader') is not None and data is not None and hasattr(data.dataloader, 'load_state_dict'):
             try:
                 data.dataloader.load_state_dict(snapshot['dataloader'])
             except Exception as e:
                 dist.logwarn0(f'Failed to load dataloader state dict: {e}. Continuing training without restoring the dataloader state.')
                 traceback.print_exc()
+
+        if resume_cfg.rng_policy == "restore":
+            rng_states = snapshot.get('rng_states')
+            if rng_states is None:
+                raise checkpoint_utils.CheckpointIntegrityError(
+                    "rng_policy='restore' requires rng_states in the checkpoint."
+                )
+            checkpoint_utils.restore_rank_rng_state(rng_states, dist.get_rank())
+        elif resume_cfg.progress_policy == "restore":
+            # Progress is restored through TrainingStats during init_modules.
+            pass
 
     return snapshot
 
@@ -318,13 +418,58 @@ def save_snapshot(cfg, nets: Nets, optimizers: Optimizers, data: Data, stats: lo
         'dataloader': data.dataloader.state_dict() if hasattr(data.dataloader, 'state_dict') else None, # not all dataloaders have a state dict
         'ddp_consistency_checks': is_consistent,
     }
+
+    rng_states = checkpoint_utils.collect_rank_rng_states()
+    data_state = checkpoint_utils.capture_data_state(data)
+    checkpoint_meta = {
+        'schema_version': checkpoint_utils.CHECKPOINT_SCHEMA_VERSION,
+        'resume_protocol_version': checkpoint_utils.CHECKPOINT_SCHEMA_VERSION,
+        'checkpoint_id': _resume_cfg_get(cfg, 'checkpoint_id', None) or os.path.basename(snapshot_path),
+        'source_checkpoint_id': _resume_cfg_get(cfg, 'source_checkpoint_id', None),
+        'source_checkpoint_sha256': _resume_cfg_get(cfg, 'source_checkpoint_sha256', None),
+        'seed': getattr(cfg.training, 'seed', None),
+        'experiment_config_id': str(getattr(cfg, 'output_dir', '')),
+        'config_hash': checkpoint_utils.stable_config_hash(cfg.to_dict()),
+        'code_version': getattr(torch, '__version__', None),
+        'world_size': dist.get_world_size(),
+        'resume_policy': _resume_cfg_get(cfg, 'resume_policy', 'legacy'),
+        'optimizer_state_policy': _resume_cfg_get(cfg, 'optimizer_state_policy', 'restore'),
+        'optimizer_type': type(optimizers.optimizer).__name__,
+        'optimizer_signature': checkpoint_utils.optimizer_signature(optimizers.optimizer),
+        'successful_updates': int(getattr(stats, 'successful_updates', 0)),
+        'attempts': int(getattr(stats, 'attempts', 0)),
+        'next_attempt_id': int(getattr(stats, 'next_attempt_id', 0)),
+        'cur_step': int(getattr(stats, 'cur_step', 0)),
+        'delta': _delta_from_cfg(cfg),
+    }
+    snapshot['checkpoint_meta'] = checkpoint_meta
+    snapshot['rng_states'] = rng_states
+    snapshot['data_state'] = data_state
+    snapshot['progress'] = {
+        'cur_step': int(getattr(stats, 'cur_step', 0)),
+        'cur_nimg': int(getattr(stats, 'cur_nimg', 0)),
+        'successful_updates': int(getattr(stats, 'successful_updates', 0)),
+        'attempts': int(getattr(stats, 'attempts', 0)),
+        'next_attempt_id': int(getattr(stats, 'next_attempt_id', 0)),
+    }
+
     if dist.is_main_process():
-        snapshot_path_tmp = snapshot_path.replace(os.path.basename(snapshot_path), 'snapshot-tmp.pt')
-        torch.save(snapshot, snapshot_path_tmp)
-        os.replace(snapshot_path_tmp, snapshot_path)
+        checkpoint_utils.write_checkpoint_file(
+            snapshot_path, snapshot, checkpoint_meta
+        )
     dist.loginfo0('Saved!')
     dist.barrier() # Making sure that some processes have not exited (when we are done training).
     del snapshot; misc.free_memory() # conserve memory
+
+
+def _delta_from_cfg(cfg) -> Any:
+    gc_cfg = getattr(cfg, 'loss', {}).get('gradient_compensation', None)
+    if gc_cfg is None:
+        return None
+    return {
+        'delta_d': getattr(gc_cfg, 'delta_d', None),
+        'delta_i': getattr(gc_cfg, 'delta_i', None),
+    }
 
 
 def get_snapshot_path(cfg, stats, snapshot_suffix=None) -> os.PathLike:

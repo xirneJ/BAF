@@ -300,6 +300,54 @@ class ResumeConfig:
     allow_shape_mismatch: bool = False
     allow_missing_keys_regex: Optional[str] = None
     keys_aug: Optional[list[str, str]] = None
+    resume_policy: str = "legacy"
+    optimizer_state_policy: str = "restore"
+    model_policy: str = "restore"
+    ema_policy: str = "restore"
+    scheduler_policy: str = "restore"
+    grad_scaler_policy: str = "restore"
+    progress_policy: str = "legacy"
+    data_policy: str = "legacy"
+    rng_policy: str = "legacy"
+    checkpoint_id: Optional[str] = None
+    source_checkpoint_id: Optional[str] = None
+    source_checkpoint_sha256: Optional[str] = None
+
+    def validate_policy(self) -> None:
+        from src.training.resume_policy import validate_resume_policy
+
+        validate_resume_policy(
+            resume_policy=self.resume_policy,
+            optimizer_state_policy=self.optimizer_state_policy,
+            model_policy=self.model_policy,
+            ema_policy=self.ema_policy,
+            scheduler_policy=self.scheduler_policy,
+            grad_scaler_policy=self.grad_scaler_policy,
+            progress_policy=self.progress_policy,
+            data_policy=self.data_policy,
+            rng_policy=self.rng_policy,
+        )
+        if self.resume_policy in ("i1", "i2"):
+            if not self.whole_state:
+                raise ValueError(
+                    f"{self.resume_policy.upper()} requires whole_state=True."
+                )
+            if self.allow_missing_optim:
+                raise ValueError(
+                    f"{self.resume_policy.upper()} does not allow missing optimizer state."
+                )
+            if self.allow_missing_ema:
+                raise ValueError(
+                    f"{self.resume_policy.upper()} does not allow missing EMA state."
+                )
+            if self.allow_missing_stats:
+                raise ValueError(
+                    f"{self.resume_policy.upper()} does not allow missing progress state."
+                )
+
+    @property
+    def requires_checkpoint_protocol(self) -> bool:
+        return self.resume_policy in ("i1", "i2") or self.rng_policy == "restore"
 
     def is_strict_loading(self) -> bool:
         return not (self.allow_unexpected_keys or self.allow_missing_keys or self.allow_shape_mismatch or self.allow_missing_keys_regex is not None)
@@ -310,16 +358,35 @@ class ResumeConfig:
 
     @staticmethod
     def from_ckpt(ckpt_path: str, resume_cfg: EasyDict, allow_missing_extra_state: bool=False) -> "ResumeConfig":
-        return ResumeConfig(
+        def _get(name: str, default: Any) -> Any:
+            if isinstance(resume_cfg, dict):
+                return resume_cfg.get(name, default)
+            return getattr(resume_cfg, name, default)
+
+        result = ResumeConfig(
             ckpt_path=ckpt_path,
-            whole_state=resume_cfg.whole_state,
-            allow_missing_keys=resume_cfg.allow_missing_keys,
-            allow_unexpected_keys=resume_cfg.allow_unexpected_keys,
-            allow_missing_ema=resume_cfg.allow_missing_ema or allow_missing_extra_state,
-            allow_missing_optim=resume_cfg.allow_missing_optim or allow_missing_extra_state,
+            whole_state=_get("whole_state", True),
+            allow_missing_keys=_get("allow_missing_keys", False),
+            allow_unexpected_keys=_get("allow_unexpected_keys", False),
+            allow_missing_ema=_get("allow_missing_ema", False) or allow_missing_extra_state,
+            allow_missing_optim=_get("allow_missing_optim", False) or allow_missing_extra_state,
             allow_missing_stats=allow_missing_extra_state,
             allow_shape_mismatch=False, # Let's not allow shape mismatches for now.
+            resume_policy=_get("resume_policy", "legacy"),
+            optimizer_state_policy=_get("optimizer_state_policy", "restore"),
+            model_policy=_get("model_policy", "restore"),
+            ema_policy=_get("ema_policy", "restore"),
+            scheduler_policy=_get("scheduler_policy", "restore"),
+            grad_scaler_policy=_get("grad_scaler_policy", "restore"),
+            progress_policy=_get("progress_policy", "legacy"),
+            data_policy=_get("data_policy", "legacy"),
+            rng_policy=_get("rng_policy", "legacy"),
+            checkpoint_id=_get("checkpoint_id", None),
+            source_checkpoint_id=_get("source_checkpoint_id", None),
+            source_checkpoint_sha256=_get("source_checkpoint_sha256", None),
         )
+        result.validate_policy()
+        return result
 
     @beartype
     @staticmethod

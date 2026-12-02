@@ -38,6 +38,9 @@ class TrainingStats:
     cur_nimg: int = 0
     cur_tick: int = 0
     cur_step: int = 0
+    attempts: int = 0
+    successful_updates: int = 0
+    next_attempt_id: int = 0
     best_metric_value: float = float('inf')
     best_metric_step: int = 0 # Tracking at which tick the best metric was encountered
     best_metric_nimg: int = 0 # Tracking at which nimg the best metric was encountered
@@ -57,6 +60,9 @@ class TrainingStats:
                 cur_nimg                   = state['cur_nimg'],
                 cur_tick                   = state['cur_tick'],
                 cur_step                   = state['cur_step'],
+                attempts                   = state.get('attempts', 0),
+                successful_updates         = state.get('successful_updates', 0),
+                next_attempt_id            = state.get('next_attempt_id', state.get('attempts', 0)),
                 best_metric_value          = state['best_metric_value'],
                 best_metric_step           = state['best_metric_step'],
                 best_metric_nimg           = state['best_metric_nimg'],

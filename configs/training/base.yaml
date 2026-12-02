@@ -9,6 +9,21 @@ resume:
   allow_unexpected_keys: false # Should we allow unexpected (new) keys in the state dict when resuming?
   reinit_new_params: false # Set the weights of non-matched params to zero?
   resize_tokens_posenc: false # A hack for loading old FIT checkpoints.
+  # P0-B explicit BGC resume policy:
+  # legacy keeps the original whole_state behavior; i1 resets Adam history,
+  # i2 restores Adam history. i1/i2 require the checkpoint protocol metadata.
+  resume_policy: legacy
+  optimizer_state_policy: restore
+  model_policy: restore
+  ema_policy: restore
+  scheduler_policy: restore
+  grad_scaler_policy: restore
+  progress_policy: legacy
+  data_policy: legacy
+  rng_policy: legacy
+  checkpoint_id: ~
+  source_checkpoint_id: ~
+  source_checkpoint_sha256: ~
 
 # Some miscellaneous model state settings.
 force_single_group_params: false # A legacy flag to enable different weight decay rate for different types of parameters.
