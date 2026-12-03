@@ -474,6 +474,59 @@ def _delta_from_cfg(cfg) -> Any:
     }
 
 
+def load_i1_i2_branch_pair(
+    *,
+    i1_resume_cfg: ResumeConfig,
+    i1_cfg,
+    i1_nets: Nets,
+    i1_optimizers: Optimizers,
+    i1_data: Optional[Data],
+    i2_resume_cfg: ResumeConfig,
+    i2_cfg,
+    i2_nets: Nets,
+    i2_optimizers: Optimizers,
+    i2_data: Optional[Data],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Load I1/I2 from one source checkpoint and enforce branch consistency.
+
+    This is the minimal branch constructor for P0-B.  It does not implement the
+    P0-C experiment matrix; it only guarantees that the two branches load the
+    same source checkpoint and pass the non-Adam consistency check before they
+    can be used as formal experiment branches.
+    """
+    if i1_resume_cfg.resume_policy != "i1":
+        raise checkpoint_utils.ResumePolicyError("First branch must use resume_policy='i1'.")
+    if i2_resume_cfg.resume_policy != "i2":
+        raise checkpoint_utils.ResumePolicyError("Second branch must use resume_policy='i2'.")
+    if i1_resume_cfg.ckpt_path != i2_resume_cfg.ckpt_path:
+        raise checkpoint_utils.ResumePolicyError(
+            "I1/I2 branches must load the same source checkpoint path."
+        )
+    if i1_resume_cfg.source_checkpoint_id != i2_resume_cfg.source_checkpoint_id:
+        raise checkpoint_utils.ResumePolicyError(
+            "I1/I2 branch source checkpoint IDs differ."
+        )
+    if i1_resume_cfg.source_checkpoint_sha256 != i2_resume_cfg.source_checkpoint_sha256:
+        raise checkpoint_utils.ResumePolicyError(
+            "I1/I2 branch source checkpoint hashes differ."
+        )
+
+    i1_snapshot = load_states(i1_cfg, i1_nets, i1_optimizers, i1_resume_cfg, i1_data)
+    i2_snapshot = load_states(i2_cfg, i2_nets, i2_optimizers, i2_resume_cfg, i2_data)
+    if i1_snapshot is None or i2_snapshot is None:
+        raise checkpoint_utils.ResumePolicyError(
+            "I1/I2 branch construction requires a non-empty source checkpoint."
+        )
+    meta_i1 = i1_snapshot.get("checkpoint_meta") or {}
+    meta_i2 = i2_snapshot.get("checkpoint_meta") or {}
+    if meta_i1.get("checkpoint_id") != meta_i2.get("checkpoint_id"):
+        raise checkpoint_utils.ResumePolicyError(
+            "I1/I2 loaded snapshots do not share the same source checkpoint ID."
+        )
+    checkpoint_utils.assert_non_adam_state_equal(i1_snapshot, i2_snapshot)
+    return i1_snapshot, i2_snapshot
+
+
 def get_snapshot_path(cfg, stats, snapshot_suffix=None) -> os.PathLike:
     snapshot_suffix = f"{stats.cur_step:08d}" if snapshot_suffix is None else snapshot_suffix
     return os.path.join(cfg.output_dir, f'snapshot-{snapshot_suffix}.pt')

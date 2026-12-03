@@ -50,17 +50,50 @@ class StatefulInfiniteDataloader:
     def state_dict(self) -> dict[str, Any]:
         if self._epoch_start_rng_state is None:
             self._start_new_epoch()
+        num_workers = int(getattr(self.dataloader, "num_workers", 0) or 0)
+        persistent = bool(getattr(self.dataloader, "persistent_workers", False))
+        strict_supported = num_workers == 0 and not persistent
         return {
             "version": 1,
             "epoch": self._epoch,
             "position": self._position,
             "epoch_start_rng_state": self._epoch_start_rng_state.clone(),
             "dataloader_length": len(self.dataloader),
+            "strict_supported": strict_supported,
+            "strict_reason": (
+                ""
+                if strict_supported
+                else "multi-worker/persistent DataLoader restore is not strictly verified"
+            ),
+            "loader_signature": {
+                "num_workers": num_workers,
+                "persistent_workers": persistent,
+                "batch_size": getattr(self.dataloader, "batch_size", None),
+                "drop_last": bool(getattr(self.dataloader, "drop_last", False)),
+                "dataset_length": len(self.dataloader.dataset),
+            },
         }
 
     def load_state_dict(self, state: dict[str, Any]) -> None:
         if state.get("version") != 1:
             raise ValueError(f"Unsupported data state version: {state.get('version')!r}.")
+        if not state.get("strict_supported", False):
+            raise ValueError(
+                "Data state is not strictly restorable: "
+                f"{state.get('strict_reason', 'unknown reason')}"
+            )
+        current_signature = {
+            "num_workers": int(getattr(self.dataloader, "num_workers", 0) or 0),
+            "persistent_workers": bool(getattr(self.dataloader, "persistent_workers", False)),
+            "batch_size": getattr(self.dataloader, "batch_size", None),
+            "drop_last": bool(getattr(self.dataloader, "drop_last", False)),
+            "dataset_length": len(self.dataloader.dataset),
+        }
+        if current_signature != state.get("loader_signature"):
+            raise ValueError(
+                "DataLoader configuration differs from the checkpoint data state: "
+                f"checkpoint={state.get('loader_signature')}, current={current_signature}."
+            )
         self._epoch = int(state["epoch"])
         self._position = int(state["position"])
         epoch_start = state.get("epoch_start_rng_state")

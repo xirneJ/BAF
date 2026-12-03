@@ -223,6 +223,13 @@ def restore_rank_rng_state(rng_states: list[dict[str, Any]], rank: int) -> None:
 
 
 def capture_data_state(data: Any) -> dict[str, Any]:
+    dataloader = getattr(data, "dataloader", None)
+    dataloader_state = None
+    if dataloader is not None and hasattr(dataloader, "state_dict"):
+        try:
+            dataloader_state = dataloader.state_dict()
+        except Exception:
+            dataloader_state = None
     iterator = getattr(data, "iterator", None)
     if iterator is not None and hasattr(iterator, "state_dict"):
         return {
@@ -230,14 +237,15 @@ def capture_data_state(data: Any) -> dict[str, Any]:
             "reason": "",
             "state": iterator.state_dict(),
             "source": "iterator",
+            "dataloader_state": dataloader_state,
         }
-    dataloader = getattr(data, "dataloader", None)
     if dataloader is None or not hasattr(dataloader, "state_dict"):
         return {
             "supported": False,
             "reason": "iterator and dataloader have no state_dict()",
             "state": None,
             "source": None,
+            "dataloader_state": None,
         }
     try:
         return {
@@ -245,6 +253,7 @@ def capture_data_state(data: Any) -> dict[str, Any]:
             "reason": "",
             "state": dataloader.state_dict(),
             "source": "dataloader",
+            "dataloader_state": dataloader_state,
         }
     except Exception as exc:  # pragma: no cover - defensive runtime branch
         return {
@@ -252,6 +261,7 @@ def capture_data_state(data: Any) -> dict[str, Any]:
             "reason": repr(exc),
             "state": None,
             "source": None,
+            "dataloader_state": None,
         }
 
 
@@ -272,14 +282,27 @@ def restore_data_state(data: Any, state: dict[str, Any], *, required: bool) -> b
                     "data.iterator does not implement load_state_dict()."
                 )
             return False
-        iterator.load_state_dict(state["state"])
-        return True
-    dataloader = getattr(data, "dataloader", None)
-    if dataloader is None or not hasattr(dataloader, "load_state_dict"):
-        if required:
-            raise UnsupportedStateError("dataloader does not implement load_state_dict().")
-        return False
-    dataloader.load_state_dict(state["state"])
+        try:
+            iterator.load_state_dict(state["state"])
+        except Exception as exc:
+            if required:
+                raise UnsupportedStateError(
+                    f"Data state cannot be restored strictly: {exc}"
+                ) from exc
+            return False
+    else:
+        dataloader = getattr(data, "dataloader", None)
+        if dataloader is None or not hasattr(dataloader, "load_state_dict"):
+            if required:
+                raise UnsupportedStateError("dataloader does not implement load_state_dict().")
+            return False
+        dataloader.load_state_dict(state["state"])
+
+    dataloader_state = state.get("dataloader_state")
+    if dataloader_state is not None:
+        dataloader = getattr(data, "dataloader", None)
+        if dataloader is not None and hasattr(dataloader, "load_state_dict"):
+            dataloader.load_state_dict(dataloader_state)
     return True
 
 

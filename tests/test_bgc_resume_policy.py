@@ -371,6 +371,34 @@ def test_capture_and_restore_data_state_uses_stateful_iterator():
     assert restored_data.iterator.state_dict()["position"] == 2
 
 
+def test_stateful_dataloader_fails_closed_for_multi_worker_restore():
+    class _UnsupportedLoader:
+        num_workers = 2
+        persistent_workers = False
+        batch_size = 2
+        drop_last = True
+        dataset = list(range(4))
+
+        def __iter__(self):
+            return iter([])
+
+        def __len__(self):
+            return 2
+
+    wrapper = StatefulInfiniteDataloader(_UnsupportedLoader())
+    state = wrapper.state_dict()
+    assert state["strict_supported"] is False
+    with pytest.raises(ValueError, match="not strictly restorable"):
+        wrapper.load_state_dict(state)
+
+    data = SimpleNamespace(
+        iterator=StatefulInfiniteDataloader(_UnsupportedLoader())
+    )
+    data_state = rp.capture_data_state(data)
+    with pytest.raises(rp.UnsupportedStateError):
+        rp.restore_data_state(data, data_state, required=True)
+
+
 def test_rank_local_rng_states_are_not_swapped():
     torch.manual_seed(101)
     random.seed(101)
