@@ -363,16 +363,22 @@ class ResumeConfig:
                 return resume_cfg.get(name, default)
             return getattr(resume_cfg, name, default)
 
+        policy = _get("resume_policy", "legacy")
+        # Explicit I1/I2 branch construction must never inherit the legacy
+        # allow_missing_extra_state_on_start shortcut.  Otherwise the branch
+        # would silently resume without a required component.
+        strict_required = policy in ("i1", "i2")
+        allow_extra = bool(allow_missing_extra_state) and not strict_required
         result = ResumeConfig(
             ckpt_path=ckpt_path,
             whole_state=_get("whole_state", True),
             allow_missing_keys=_get("allow_missing_keys", False),
             allow_unexpected_keys=_get("allow_unexpected_keys", False),
-            allow_missing_ema=_get("allow_missing_ema", False) or allow_missing_extra_state,
-            allow_missing_optim=_get("allow_missing_optim", False) or allow_missing_extra_state,
-            allow_missing_stats=allow_missing_extra_state,
+            allow_missing_ema=_get("allow_missing_ema", False) or allow_extra,
+            allow_missing_optim=_get("allow_missing_optim", False) or allow_extra,
+            allow_missing_stats=allow_extra,
             allow_shape_mismatch=False, # Let's not allow shape mismatches for now.
-            resume_policy=_get("resume_policy", "legacy"),
+            resume_policy=policy,
             optimizer_state_policy=_get("optimizer_state_policy", "restore"),
             model_policy=_get("model_policy", "restore"),
             ema_policy=_get("ema_policy", "restore"),

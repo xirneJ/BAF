@@ -425,6 +425,27 @@ def test_rank_local_rng_states_are_not_swapped():
         rp.restore_rank_rng_state([rank0_state, rank1_state], 2)
 
 
+def test_i1_resume_config_ignores_legacy_allow_missing_extra_state():
+    from src.structs import ResumeConfig
+
+    config = ResumeConfig.from_ckpt(
+        "unused.pt",
+        {
+            "whole_state": True,
+            "resume_policy": "i1",
+            "optimizer_state_policy": "reset_adam",
+            "progress_policy": "restore",
+            "data_policy": "restore",
+            "rng_policy": "restore",
+        },
+        allow_missing_extra_state=True,
+    )
+    assert config.resume_policy == "i1"
+    assert config.allow_missing_optim is False
+    assert config.allow_missing_ema is False
+    assert config.allow_missing_stats is False
+
+
 def test_i1_and_i2_first_step_have_expected_optimizer_history(tmp_path):
     checkpoint_path, source_model, source_ema, source_optimizers, source_data, snapshot = _make_checkpoint(tmp_path)
     source_state = copy.deepcopy(snapshot["optimizer"])
