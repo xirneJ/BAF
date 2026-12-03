@@ -8,9 +8,13 @@ _lpips = types.ModuleType("lpips")
 _lpips.LPIPS = object
 sys.modules.setdefault("lpips", _lpips)
 
-from src.experiment.rng_protocol import IndependentRNGProtocol, use_rng_protocol
+from src.experiment.rng_protocol import (
+    IndependentRNGProtocol,
+    stream_choice,
+    use_rng_protocol,
+)
 from src.structs import EasyDict
-from src.training.loss import sample_custom_t_steps, sample_logit_norm_time
+from src.training.loss import AlphaFlowLoss, sample_custom_t_steps, sample_logit_norm_time
 
 
 def _cfg(**overrides):
@@ -66,3 +70,27 @@ def test_noise_stream_extra_consumption_does_not_change_time():
     b = IndependentRNGProtocol(seed=4, attempt=0, microbatch=0)
     a.draw("noise", (777,))
     assert torch.equal(_draw_time(a), _draw_time(b))
+
+
+def test_adaptive_beta_and_stream_choice_are_independent_and_paired():
+    cfg = EasyDict(
+        timestep_distrib_type="adaptive_beta",
+        init_steps=0,
+        end_steps=0,
+        initial_alpha=2.0,
+        initial_beta=3.0,
+        end_alpha=2.0,
+        end_beta=3.0,
+    )
+    loss = AlphaFlowLoss.__new__(AlphaFlowLoss)
+    a = IndependentRNGProtocol(seed=12, attempt=2, microbatch=1)
+    b = IndependentRNGProtocol(seed=12, attempt=2, microbatch=1)
+    with use_rng_protocol(a):
+        first = loss.sample_timestep(cfg, 0, 32, torch.device("cpu"))
+    with use_rng_protocol(b):
+        second = loss.sample_timestep(cfg, 0, 32, torch.device("cpu"))
+    assert torch.equal(first, second)
+    assert torch.all((first >= 0) & (first <= 1))
+
+    with use_rng_protocol(a):
+        assert stream_choice(["x", "y", "z"], stream="augmentation") in {"x", "y", "z"}

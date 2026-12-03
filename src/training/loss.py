@@ -17,7 +17,14 @@ from src.utils.training_utils import sample_frames_masks, cut_dct2d_high_freqs, 
 from src.training.perceptual_loss import PerceptualPyramidLoss
 from src.structs import TokenType, LossPhase, TensorLike, BaseLoss
 from src.training.network_utils import load_snapshot
-from src.experiment.rng_protocol import active_generator, stream_rand, stream_randn, stream_randn_like
+from src.experiment.rng_protocol import (
+    active_generator,
+    stream_choice,
+    stream_rand,
+    stream_rand_scalar,
+    stream_randn,
+    stream_randn_like,
+)
 
 #----------------------------------------------------------------------------
 # Some constants.
@@ -279,7 +286,7 @@ class AutoEncoderLoss(EDMLoss):
         assert len(self.cfg.scale_equiv_reg.scale_factors) > 0 or self.cfg.scale_equiv_reg.cut_dct2d_high_freqs.max_cut_ratio > 0, "Can only use one of the downsampling methods, but got both."
         assert len(self.cfg.scale_equiv_reg.scale_factors) == 0 or self.cfg.scale_equiv_reg.cut_dct2d_high_freqs.max_cut_ratio == 0, "Expected only one of the downsampling methods to be used, but got both."
         if len(self.cfg.scale_equiv_reg.scale_factors) > 0:
-            scale_factor: float = np.random.choice(self.cfg.scale_equiv_reg.scale_factors) # Randomly choose the scale factor.
+            scale_factor: float = stream_choice(self.cfg.scale_equiv_reg.scale_factors, stream="augmentation") # Randomly choose the scale factor.
             if self.cfg.scale_equiv_reg.resample_strategy == 'mean':
                 inv_scale_factor = 1.0 / scale_factor
                 assert inv_scale_factor.is_integer(), f"Expected inv_scale_factor to be an integer, but got {inv_scale_factor} instead."
@@ -292,7 +299,7 @@ class AutoEncoderLoss(EDMLoss):
                 raise NotImplementedError(f"Unknown resampling strategy: {self.cfg.scale_equiv_reg.resample_strategy}")
 
             # Handling temporal compression separately.
-            temporal_scale_factor: float = float(1 / np.random.choice(self.cfg.scale_equiv_reg.temporal_scale_factors)) if len(self.cfg.scale_equiv_reg.temporal_scale_factors) > 0 else 1.0
+            temporal_scale_factor: float = float(1 / stream_choice(self.cfg.scale_equiv_reg.temporal_scale_factors, stream="augmentation")) if len(self.cfg.scale_equiv_reg.temporal_scale_factors) > 0 else 1.0
             if temporal_scale_factor > 1:
                 # We resize all the frames except the first one to maintain causality.
                 interp_kwargs = dict(pattern='b (t ft) c h w -> b (t ft) c h w', reduction='mean', ft=int(temporal_scale_factor))
@@ -300,7 +307,7 @@ class AutoEncoderLoss(EDMLoss):
         else:
             assert len(self.cfg.scale_equiv_reg.temporal_scale_factors) == 0, f"Expected temporal_scale_factors to be empty, but got {self.cfg.scale_equiv_reg.temporal_scale_factors} instead."
             cut_kwargs = EasyDict(
-                cut_ratio=np.random.rand() * self.cfg.scale_equiv_reg.cut_dct2d_high_freqs.max_cut_ratio,
+                cut_ratio=stream_rand_scalar(stream="augmentation") * self.cfg.scale_equiv_reg.cut_dct2d_high_freqs.max_cut_ratio,
                 block_size=self.cfg.scale_equiv_reg.cut_dct2d_high_freqs.block_size,
                 zigzag=self.cfg.scale_equiv_reg.cut_dct2d_high_freqs.zigzag,
             )
@@ -380,7 +387,14 @@ class AlphaFlowLoss(RecFlowLoss):
                 alpha = sampling_cfg.initial_alpha + (sampling_cfg.end_alpha - sampling_cfg.initial_alpha) * progress
                 beta = sampling_cfg.initial_beta + (sampling_cfg.end_beta - sampling_cfg.initial_beta) * progress
             beta_distrib = torch.distributions.Beta(torch.tensor([alpha]), torch.tensor([beta]))
-            return beta_distrib.sample((batch_size,), device=device)
+            generator = active_generator("time")
+            if generator is None:
+                return beta_distrib.sample((batch_size,), device=device)
+            alpha_t = torch.full((batch_size,), float(alpha), device=device)
+            beta_t = torch.full((batch_size,), float(beta), device=device)
+            x = torch._standard_gamma(alpha_t, generator=generator)
+            y = torch._standard_gamma(beta_t, generator=generator)
+            return x / (x + y)
         elif sampling_cfg.timestep_distrib_type == "uniform":
             return stream_rand((batch_size,), stream="time", device=device) * (sampling_cfg.max - sampling_cfg.min) + sampling_cfg.min
         elif sampling_cfg.timestep_distrib_type == "constant":
@@ -784,7 +798,19 @@ def sample_truncated_logit_norm_time(time_sampling_cfg: EasyDict, batch_size: in
     assert upper_truncated is not None, "upper_truncated must be specified"
     loc = torch.ones(batch_size, device=device) * time_sampling_cfg.location # [b]
     scale = torch.ones(batch_size, device=device) * time_sampling_cfg.scale # [b]
-    trunc_randn = TruncatedNormal(loc=loc, scale=scale, low=-float('Inf'), high=torch.logit(upper_truncated)).sample() # [b]
+    generator = active_generator("time")
+    if generator is None:
+        trunc_randn = TruncatedNormal(loc=loc, scale=scale, low=-float('Inf'), high=torch.logit(upper_truncated)).sample() # [b]
+    else:
+        # Equivalent inverse-CDF sample from the same one-sided truncated normal,
+        # but using the independent time generator instead of the global RNG.
+        normal = torch.distributions.Normal(
+            torch.zeros((), device=device), torch.ones((), device=device)
+        )
+        upper = torch.logit(upper_truncated)
+        upper_prob = normal.cdf(upper)
+        uniform = torch.rand(batch_size, generator=generator, device=device) * upper_prob
+        trunc_randn = loc + scale * normal.icdf(uniform)
     logit_normal = torch.sigmoid(trunc_randn) # [b]
 
     return logit_normal

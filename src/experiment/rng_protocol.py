@@ -102,6 +102,25 @@ def stream_randn_like(
     )
 
 
+def stream_rand_scalar(*, stream: str) -> float:
+    """Draw one scalar in [0, 1) from an active independent stream."""
+    return float(stream_rand((1,), stream=stream).item())
+
+
+def stream_choice(values: Iterable[Any], *, stream: str) -> Any:
+    """Choose one Python value, using the active stream when available."""
+    values = list(values)
+    if not values:
+        raise ValueError("stream_choice requires a non-empty sequence.")
+    generator = active_generator(stream)
+    if generator is None:
+        import numpy as np
+
+        return values[int(np.random.randint(len(values)))]
+    index = int(torch.randint(len(values), (1,), generator=generator).item())
+    return values[index]
+
+
 class RNGProtocolError(RuntimeError):
     pass
 

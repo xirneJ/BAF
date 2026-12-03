@@ -23,7 +23,7 @@ python -m pytest -q tests p0/tests
 预期（干净 checkout 的已跟踪测试）：
 
 ```text
-246 passed
+250 passed
 ```
 
 本地开发目录若额外存在未跟踪的 P0-A 测试文件，数量会更高；不要把未跟踪测试计入
@@ -198,6 +198,18 @@ P1/P2/P3/P4 dry-run only; no experiments launched.
 
 该命令只生成计划，不启动训练。P4 候选必须显式给出，不存在自动 Dev FID 阈值。
 
+真实 launcher 使用显式 JSON command map：
+
+```bash
+python scripts/bgc/launch_scheduler.py \
+  --command-map /path/to/commands.json \
+  --state /path/to/launcher-state.json \
+  --n-pilot 100 --n-pre 1000 --n-main 5000 --n-post 4000 --n-confirm 1000
+```
+
+默认只打印计划；只有 `--execute` 才真正执行用户提供的命令。已完成配置不会重复启动，
+failed/interrupted 配置可从 state JSON 恢复。不要在未审查 command map 时使用 `--execute`。
+
 ## 10. FID Dev/Final guard
 
 在 `configs/evaluate.yaml` 中启用（路径按服务器实际 reference 文件填写）：
@@ -269,5 +281,24 @@ BRANCH_PREFLIGHT_OK
 该检查实际调用训练入口的 `load_states`，比较 Student、EMA、Scheduler、
 GradScaler、stats、data state、RNG、optimizer 类型和参数组；I1/I2 只允许 Adam
 历史不同。
+
+## 11.5 单卡真实采样 RNG 配对报告
+
+```bash
+python scripts/bgc/verify_rng_pairing.py
+```
+
+预期：
+
+```text
+RNG_PAIRING_OK A/B
+HASH_TIME ...
+HASH_NOISE ...
+HASH_CLASS ...
+RNG_PAIRING_CHECKPOINT_SKIP_OK
+```
+
+该脚本使用真实 loss 采样函数，验证两个不同配置、额外 noise 消耗、skip 和
+checkpoint 恢复下的配对。
 
 ## 12. 53 配置调度 dry-run
