@@ -25,6 +25,7 @@ def _state(rank, seed):
         attempt=3,
         microbatch=1,
         data_state={"supported": True, "source": "iterator", "state": {"position": 2}},
+        cuda_rng_state=capture_cuda_rng_state(),
     )
 
 
@@ -68,9 +69,13 @@ def test_single_rank_collection_and_cuda_absence_policy():
     )
     assert len(states) == 1
     assert states[0].rank == 0
-    assert capture_cuda_rng_state() is None
-    with pytest.raises(DistributedStateError):
-        restore_cuda_rng_state([torch.zeros(4, dtype=torch.uint8)])
+    cuda_state = capture_cuda_rng_state()
+    assert (cuda_state is None) == (not torch.cuda.is_available())
+    restore_cuda_rng_state(cuda_state)
+    # A CUDA state on a CPU-only runtime must fail closed.
+    if not torch.cuda.is_available():
+        with pytest.raises(DistributedStateError):
+            restore_cuda_rng_state([torch.zeros(4, dtype=torch.uint8)])
 
 
 def test_cuda_rng_restore_checks_device_count_with_mocked_cuda(monkeypatch):

@@ -70,19 +70,32 @@ CUDA_RNG_OK devices=N
 
 如果无 GPU，脚本返回 2 和 `CUDA unavailable`，这不是通过。
 
-## 4. DDP/NCCL 多 rank RNG
+## 4. DDP 多 rank RNG
+
+有至少 2 张可见 GPU：
 
 ```bash
 torchrun --standalone --nproc_per_node=2 \
   scripts/verify_p0c_ddp_rng.py --backend nccl
 ```
 
+只有 1 张 GPU（本项目当前测试机情况）时，NCCL 会因两个 rank 共用 GPU 报错；
+改用 gloo CPU DDP 验证 rank-local 状态协议：
+
+```bash
+torchrun --standalone --nproc_per_node=2 \
+  scripts/verify_p0c_ddp_rng.py --backend gloo
+```
+
 预期两行：
 
 ```text
-DDP_RNG_OK rank=0/2 backend=nccl
-DDP_RNG_OK rank=1/2 backend=nccl
+DDP_RNG_OK rank=0/2 backend=<nccl|gloo>
+DDP_RNG_OK rank=1/2 backend=<nccl|gloo>
 ```
+
+NCCL 报 `Multiple Ranks are using the same GPU/Partition` 表示可见 GPU 数少于
+rank 数，不是 rank RNG 逻辑失败。真实 NCCL 需要每 rank 至少一张 GPU。
 
 失败时收集 `/tmp` 下 torchrun 日志和每个 rank 的 traceback。
 
@@ -93,31 +106,28 @@ bash scripts/verify_p0c_linux.sh
 ```
 
 该脚本运行测试、多 worker、CUDA（有 GPU 时）、DDP 和 53 配置 manifest；
-不会启动正式训练。
+会根据可见 GPU 数自动选择 NCCL 或 gloo。不会启动正式训练。
 
 ## 6. 训练入口短时工程验证（由用户决定是否执行）
 
-这不是正式实验，不要用于 P1 结论。
+这不是正式实验，不要用于 P1 结论。训练入口是 hydra launcher，不能直接
+`torchrun src/train.py`；必须使用项目的 launcher 脚本：
 
 ```bash
-torchrun --standalone --nproc_per_node=2 src/train.py \
-  +experiment=alphaflow-bgc-latentspace-B-2 \
-  training.max_steps=3 \
-  training.freqs.snapshot=1 \
+SKIP_LATENTS=1 bash scripts/bgc/run_arm.sh \
+  alphaflow-bgc-latentspace-B-2 1 3 \
   training.save_init=true \
-  output_dir=/tmp/bgc-smoke
+  training.freqs.snapshot=1
 ```
 
 成功判据：
 
-- 进程 exit code 0；
-- `/tmp/bgc-smoke/snapshot-00000003.pt` 存在；
-- 同名 `.manifest.json` 存在；
+- launcher exit code 0；
+- 实验目录存在 snapshot 和同名 `.manifest.json`；
 - 执行：
 
 ```bash
-python scripts/verify_p0c_p0b_artifact.py \
-  --snapshot /tmp/bgc-smoke/snapshot-00000003.pt
+python scripts/verify_p0c_p0b_artifact.py --snapshot <实验目录>/snapshot-*.pt
 ```
 
 输出 `CHECKPOINT_OK`，并包含 `checkpoint_meta`、`rng_states`、`data_states`、`stats`。
@@ -125,17 +135,17 @@ python scripts/verify_p0c_p0b_artifact.py \
 失败时收集：
 
 ```bash
-find /tmp/bgc-smoke -maxdepth 2 -type f -print
-tail -n 200 /tmp/bgc-smoke/*.log 2>/dev/null || true
+find <实验目录> -maxdepth 3 -type f -print
+tail -n 200 <实验目录>/*.log 2>/dev/null || true
 ```
 
 ## 7. I1/I2 真实训练入口恢复验证
 
-先准备 source checkpoint：
+先准备 source checkpoint（由 P1 短流程或已有 Unprotected checkpoint 产生）：
 
 ```bash
 mkdir -p /tmp/bgc-i12
-# 由 P1 短流程或已有 Unprotected checkpoint 提供 source.pt
+# 将 source checkpoint 放到该目录，并记录其 checkpoint_id / SHA256
 ```
 
 然后按训练配置使用 I1/I2 policy 启动短流程。当前仓库的 resume policy 在

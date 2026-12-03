@@ -26,9 +26,16 @@ from src.training.distributed_state import (
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--backend", default="nccl")
+    parser.add_argument("--backend", default="nccl", choices=("nccl", "gloo"))
     args = parser.parse_args()
+    if args.backend == "nccl" and not torch.cuda.is_available():
+        raise SystemExit("NCCL requested but CUDA is unavailable.")
     dist.init_process_group(backend=args.backend)
+    if args.backend == "nccl" and torch.cuda.device_count() < dist.get_world_size():
+        raise SystemExit(
+            "NCCL requires at least one visible GPU per rank; "
+            f"GPUs={torch.cuda.device_count()}, ranks={dist.get_world_size()}."
+        )
     rank = dist.get_rank()
     world_size = dist.get_world_size()
     torch.manual_seed(1000 + rank)
