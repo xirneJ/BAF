@@ -30,6 +30,9 @@ def main() -> int:
     args = parser.parse_args()
     if args.backend == "nccl" and not torch.cuda.is_available():
         raise SystemExit("NCCL requested but CUDA is unavailable.")
+    if torch.cuda.is_available():
+        local_rank = int(os.environ.get("LOCAL_RANK", "0"))
+        torch.cuda.set_device(local_rank % torch.cuda.device_count())
     dist.init_process_group(backend=args.backend)
     if args.backend == "nccl" and torch.cuda.device_count() < dist.get_world_size():
         raise SystemExit(
