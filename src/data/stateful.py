@@ -22,7 +22,15 @@ class StatefulInfiniteDataloader:
         self._position = 0
         self._epoch_start_rng_state: torch.Tensor | None = None
 
+    def _set_sampler_epoch(self) -> None:
+        sampler = getattr(self.dataloader, "batch_sampler", None)
+        if sampler is not None and hasattr(sampler, "set_epoch"):
+            sampler.set_epoch(self._epoch)
+        elif sampler is not None and hasattr(sampler, "sampler") and hasattr(sampler.sampler, "set_epoch"):
+            sampler.sampler.set_epoch(self._epoch)
+
     def _start_new_epoch(self) -> None:
+        self._set_sampler_epoch()
         # Capture immediately before iter(dataloader), which draws the
         # DataLoader sampler base seed from the global Torch RNG.
         self._epoch_start_rng_state = torch.get_rng_state().clone()
@@ -52,7 +60,10 @@ class StatefulInfiniteDataloader:
             self._start_new_epoch()
         num_workers = int(getattr(self.dataloader, "num_workers", 0) or 0)
         persistent = bool(getattr(self.dataloader, "persistent_workers", False))
-        strict_supported = num_workers == 0 and not persistent
+        sampler = getattr(self.dataloader, "batch_sampler", None)
+        deterministic_order = bool(getattr(sampler, "is_deterministic", False))
+        strict_supported = deterministic_order or (num_workers == 0 and not persistent)
+        sampler_state = sampler.state_dict() if hasattr(sampler, "state_dict") else None
         return {
             "version": 1,
             "epoch": self._epoch,
@@ -60,6 +71,8 @@ class StatefulInfiniteDataloader:
             "epoch_start_rng_state": self._epoch_start_rng_state.clone(),
             "dataloader_length": len(self.dataloader),
             "strict_supported": strict_supported,
+            "deterministic_order": deterministic_order,
+            "sampler_state": sampler_state,
             "strict_reason": (
                 ""
                 if strict_supported
@@ -71,6 +84,7 @@ class StatefulInfiniteDataloader:
                 "batch_size": getattr(self.dataloader, "batch_size", None),
                 "drop_last": bool(getattr(self.dataloader, "drop_last", False)),
                 "dataset_length": len(self.dataloader.dataset),
+                "deterministic_order": deterministic_order,
             },
         }
 
@@ -88,6 +102,9 @@ class StatefulInfiniteDataloader:
             "batch_size": getattr(self.dataloader, "batch_size", None),
             "drop_last": bool(getattr(self.dataloader, "drop_last", False)),
             "dataset_length": len(self.dataloader.dataset),
+            "deterministic_order": bool(
+                getattr(getattr(self.dataloader, "batch_sampler", None), "is_deterministic", False)
+            ),
         }
         if current_signature != state.get("loader_signature"):
             raise ValueError(
@@ -99,6 +116,13 @@ class StatefulInfiniteDataloader:
         epoch_start = state.get("epoch_start_rng_state")
         if not isinstance(epoch_start, torch.Tensor):
             raise ValueError("Data state is missing epoch_start_rng_state.")
+        self._set_sampler_epoch()
+        sampler = getattr(self.dataloader, "batch_sampler", None)
+        sampler_state = state.get("sampler_state")
+        if sampler_state is not None and sampler is not None and hasattr(sampler, "load_state_dict"):
+            sampler.load_state_dict(sampler_state)
+            self._epoch = int(state["epoch"])
+            self._set_sampler_epoch()
         torch.set_rng_state(epoch_start.clone())
         self._iterator = iter(self.dataloader)
         self._epoch_start_rng_state = epoch_start.clone()

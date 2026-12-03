@@ -23,6 +23,7 @@ sys.modules["torchvision"].utils = sys.modules["torchvision.utils"]
 
 from src.structs import EasyDict, Nets, Optimizers, ResumeConfig
 from src.training import network_utils
+from src.training import resume_policy as rp
 from src.utils.logging_utils import TrainingStats
 
 
@@ -298,12 +299,25 @@ def test_real_load_states_rejects_corrupted_checkpoint_hash(tmp_path, monkeypatc
 
 def test_real_i1_i2_branch_constructor_runs_consistency_check(tmp_path, monkeypatch):
     checkpoint_path, cfg, *_ = _make_source(tmp_path, monkeypatch)
+    _snapshot, manifest = rp.read_checkpoint_file(checkpoint_path, require_manifest=True)
     i1_model, i1_ema, i1_optimizers = _make_modules()
     i2_model, i2_ema, i2_optimizers = _make_modules()
     i1_data = _FakeData(position=0, cursor=0)
     i2_data = _FakeData(position=0, cursor=0)
     i1_resume = _resume_config(checkpoint_path, "i1")
     i2_resume = _resume_config(checkpoint_path, "i2")
+    from dataclasses import replace
+
+    i1_resume = replace(
+        i1_resume,
+        source_checkpoint_id=manifest["checkpoint_id"],
+        source_checkpoint_sha256=manifest["checkpoint_sha256"],
+    )
+    i2_resume = replace(
+        i2_resume,
+        source_checkpoint_id=manifest["checkpoint_id"],
+        source_checkpoint_sha256=manifest["checkpoint_sha256"],
+    )
 
     snaps = network_utils.load_i1_i2_branch_pair(
         i1_resume_cfg=i1_resume,

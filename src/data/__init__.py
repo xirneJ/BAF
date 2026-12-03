@@ -7,6 +7,7 @@ import torch
 
 from src.utils import misc, distributed as dist
 from src.data.datasets import FolderDataset
+from src.data.deterministic import build_deterministic_dataloader
 from src.data.stateful import StatefulInfiniteDataloader
 from src.data.utils import infer_batch_info
 from src.structs import BatchInfo, EasyDict, TensorGroup
@@ -33,13 +34,13 @@ class Data:
         dataset_cfg.streams[0].ratio = 1.0
 
     @staticmethod
-    def init_from_cfg(dataset_cfg: EasyDict) -> 'Data':
+    def init_from_cfg(dataset_cfg: EasyDict, seed: int | None = None) -> 'Data':
         dist.loginfo0('Loading dataset... ')
 
         if dataset_cfg.local_dir is not None:
             os.makedirs(os.readlink(dataset_cfg.local_dir) if os.path.islink(dataset_cfg.local_dir) else dataset_cfg.local_dir, exist_ok=True) # Create the dataset directory if it does not exist.
 
-        dataloader, dataset_train, dataset_val, dataset_eval, batch_info = init_folder_dataset_kwargs(dataset_cfg)
+        dataloader, dataset_train, dataset_val, dataset_eval, batch_info = init_folder_dataset_kwargs(dataset_cfg, seed=seed)
 
         iterator = StatefulInfiniteDataloader(dataloader)
 
@@ -52,7 +53,7 @@ class Data:
             batch_info=batch_info,
         )
 
-def init_folder_dataset_kwargs(dataset_cfg) -> tuple[torch.utils.data.DataLoader, torch.utils.data.Dataset, torch.utils.data.Dataset | None, torch.utils.data.Dataset | None]:
+def init_folder_dataset_kwargs(dataset_cfg, seed: int | None = None) -> tuple[torch.utils.data.DataLoader, torch.utils.data.Dataset, torch.utils.data.Dataset | None, torch.utils.data.Dataset | None]:
     assert os.path.exists(dataset_cfg.src) or dataset_cfg.src.startswith('s3://'), f"Data path {dataset_cfg.src} is not an S3 url and does not exist."
 
     dataset_train_kwargs = EasyDict(
@@ -84,15 +85,20 @@ def init_folder_dataset_kwargs(dataset_cfg) -> tuple[torch.utils.data.DataLoader
     dataset_train = FolderDataset(**dataset_train_kwargs)
     dataset_val = FolderDataset(**dataset_val_kwargs) if dataset_val_kwargs is not None else None
     batch_info = infer_batch_info(dataset_cfg.batch_size, dataset_cfg.batch_gpu, dataset_cfg.num_accum_rounds)
-    dataloader = torch.utils.data.DataLoader(
-        dataset=get_dp_data_subset(dataset_train),
+    data_seed = int(dataset_cfg.shuffle_seed if seed is None else seed)
+    dataloader = build_deterministic_dataloader(
+        get_dp_data_subset(dataset_train),
+        seed=data_seed,
         batch_size=batch_info.batch_gpu,
-        pin_memory=True,
-        num_workers=dataset_cfg.num_workers,
+        rank=dist.get_rank(),
+        world_size=dist.get_world_size(),
+        shuffle=bool(dataset_cfg.shuffle),
+        drop_last=bool(dataset_cfg.drop_last),
+        num_workers=int(dataset_cfg.num_workers),
         prefetch_factor=dataset_cfg.prefetch_factor,
-        drop_last=dataset_cfg.drop_last,
-        persistent_workers=dataset_cfg.persistent_workers,
-        shuffle=dataset_cfg.shuffle,
+        persistent_workers=bool(dataset_cfg.persistent_workers),
+        pin_memory=True,
+        dataset_id=str(dataset_cfg.get('name') or dataset_cfg.get('src', '')),
     )
 
     if dataset_cfg.eval_stream is None:
