@@ -70,7 +70,11 @@ def stream_rand(
     generator = active_generator(stream)
     if generator is None:
         return torch.rand(shape, device=device, dtype=dtype)
-    return torch.rand(shape, generator=generator, device=device, dtype=dtype)
+    generated = torch.rand(
+        shape, generator=generator, device=generator.device, dtype=dtype
+    )
+    target = torch.device(device)
+    return generated if generated.device == target else generated.to(target)
 
 
 def stream_randn(
@@ -85,7 +89,11 @@ def stream_randn(
     generator = active_generator(stream)
     if generator is None:
         return torch.randn(shape, device=device, dtype=dtype)
-    return torch.randn(shape, generator=generator, device=device, dtype=dtype)
+    generated = torch.randn(
+        shape, generator=generator, device=generator.device, dtype=dtype
+    )
+    target = torch.device(device)
+    return generated if generated.device == target else generated.to(target)
 
 
 def stream_randn_like(
@@ -94,12 +102,13 @@ def stream_randn_like(
     generator = active_generator(stream)
     if generator is None:
         return torch.randn_like(tensor)
-    return torch.randn(
+    generated = torch.randn(
         tensor.shape,
         generator=generator,
-        device=tensor.device,
+        device=generator.device,
         dtype=tensor.dtype,
     )
+    return generated if generated.device == tensor.device else generated.to(tensor.device)
 
 
 def stream_rand_scalar(*, stream: str) -> float:
@@ -117,7 +126,11 @@ def stream_choice(values: Iterable[Any], *, stream: str) -> Any:
         import numpy as np
 
         return values[int(np.random.randint(len(values)))]
-    index = int(torch.randint(len(values), (1,), generator=generator).item())
+    index = int(
+        torch.randint(
+            len(values), (1,), generator=generator, device=generator.device
+        ).item()
+    )
     return values[index]
 
 
@@ -187,6 +200,7 @@ class IndependentRNGProtocol:
         attempt: int = 0,
         microbatch: int = 0,
         version: str = RNG_PROTOCOL_VERSION,
+        device: torch.device | str | None = None,
     ):
         if version != RNG_PROTOCOL_VERSION:
             raise RNGProtocolError(f"Unsupported RNG protocol version: {version!r}.")
@@ -197,9 +211,11 @@ class IndependentRNGProtocol:
         self.rank = int(rank)
         self.attempt = int(attempt)
         self.microbatch = int(microbatch)
+        self.device = torch.device(device) if device is not None else torch.device("cpu")
         self._generators = {
             stream: make_generator(
-                self.seed, stream, self.attempt, self.rank, self.microbatch
+                self.seed, stream, self.attempt, self.rank, self.microbatch,
+                device=self.device,
             )
             for stream in RNG_STREAMS
         }
@@ -252,7 +268,8 @@ class IndependentRNGProtocol:
         self.microbatch = new_microbatch
         for stream in RNG_STREAMS:
             self._generators[stream] = make_generator(
-                self.seed, stream, self.attempt, self.rank, self.microbatch
+                self.seed, stream, self.attempt, self.rank, self.microbatch,
+                device=self.device,
             )
 
     def state_dict(self) -> dict[str, Any]:

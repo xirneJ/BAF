@@ -70,11 +70,20 @@ def train(cfg: DictConfig):
     # The protocol state is checkpointed through TrainingStats; the budget is
     # restored from the same snapshot and never conflates attempt IDs with
     # successful optimizer updates.
+    protocol_device = device
+    if stats.rng_protocol_state is not None:
+        stream_states = stats.rng_protocol_state.get('stream_states', {})
+        first_state = next(iter(stream_states.values()), None)
+        if torch.is_tensor(first_state):
+            # CPU-era checkpoints must keep CPU generators; sampling helpers
+            # move their draws to CUDA. CUDA-era checkpoints restore CUDA ones.
+            protocol_device = first_state.device
     rng_protocol = IndependentRNGProtocol(
         seed=seed,
         rank=dist.get_rank(),
         attempt=int(stats.attempts),
         microbatch=0,
+        device=protocol_device,
     )
     if stats.rng_protocol_state is not None:
         rng_protocol.load_state_dict(stats.rng_protocol_state)

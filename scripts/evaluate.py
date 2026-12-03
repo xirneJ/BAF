@@ -91,6 +91,16 @@ def evaluate(cfg: DictConfig):
     else:
             gen_path = snapshot_path
 
+    reference_stats_path = None
+    if cfg.get('fid_guard') is not None and cfg.fid_guard.get('enabled', False):
+        from src.experiment.fid_evaluation import build_guard_from_config
+        from src.experiment.fid_protocol import FIDSplit
+
+        guard = build_guard_from_config(cfg)
+        split = FIDSplit(str(cfg.fid_guard.split))
+        reference_stats_path = guard._reference_for(split).path
+        dist.loginfo0(f'Using precomputed {split.value} FID reference: {reference_stats_path}')
+
     # Calculate each metric.
     results = {}
     for metric in cfg.metrics:
@@ -110,6 +120,11 @@ def evaluate(cfg: DictConfig):
             dataset_stats_dir=cfg.env.dataset_stats_dir,
             detector_batch_gpu=cfg.detector_batch_gpu,
             save_partial_stats_freq=cfg.save_partial_stats_freq,
+            reference_stats=(
+                reference_stats_path
+                if reference_stats_path is not None and metric.startswith('fid')
+                else None
+            ),
         )
         results[metric] = result_dict
         if dist.is_main_process():
