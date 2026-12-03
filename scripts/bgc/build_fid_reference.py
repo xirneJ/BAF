@@ -144,7 +144,7 @@ def main() -> int:
         )
         if stats.num_items != args.count:
             raise SystemExit(f"Reference stats contain {stats.num_items} items, expected {args.count}.")
-        stats.safe_save(out)
+        stats.safe_save(str(out))
     finally:
         shutil.rmtree(work_root, ignore_errors=True)
 
