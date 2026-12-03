@@ -32,8 +32,13 @@ from src.training.gradient_compensation import (
 from src.data import Data, construct_full_cond_from_batch, construct_inputs_from_batch, get_dp_data_subset
 from src.structs import Nets, Optimizers, ResumeConfig, LossPhase
 from src.data.utils import inf_loop_dataloader
-from src.experiment.budget import BudgetState, BudgetTracker, UpdateStatus
-from src.experiment.rng_protocol import IndependentRNGProtocol
+from src.experiment.budget import (
+    BudgetState,
+    BudgetTracker,
+    UpdateStatus,
+    classify_update_status,
+)
+from src.experiment.rng_protocol import IndependentRNGProtocol, use_rng_protocol
 
 #----------------------------------------------------------------------------
 
@@ -163,10 +168,10 @@ def train(cfg: DictConfig):
             phase = LossPhase.GenAndDiscr if should_do_GD_step else LossPhase.Gen
             if cfg.loss.get('dec_lipschitz_reg') and cfg.loss.dec_lipschitz_reg.r1_weight > 0 and stats.cur_step % cfg.loss.dec_lipschitz_reg.r1_freq == 0:
                 with misc.disable_grad(misc.unwrap_module(nets.net).get_encoder_parameters()):
-                    losses_r1_reg, _num_samples_processed, _ = compute_gradients(cfg, nets.net, data, stats, loss_fn, optimizers.grad_scaler, device, phase=LossPhase.GenLipReg, prevent_ddp_sync=True)
+                    losses_r1_reg, _num_samples_processed, _ = compute_gradients(cfg, nets.net, data, stats, loss_fn, optimizers.grad_scaler, device, phase=LossPhase.GenLipReg, prevent_ddp_sync=True, rng_protocol=rng_protocol)
             else:
                 losses_r1_reg = None
-            losses, num_samples_processed, bgc_step_info = compute_gradients(cfg, nets.net, data, stats, loss_fn, optimizers.grad_scaler, device, phase=phase)
+            losses, num_samples_processed, bgc_step_info = compute_gradients(cfg, nets.net, data, stats, loss_fn, optimizers.grad_scaler, device, phase=phase, rng_protocol=rng_protocol)
             if losses_r1_reg is not None:
                 for loss_key, loss_val in losses_r1_reg.items():
                     losses[loss_key] += loss_val
@@ -184,6 +189,7 @@ def train(cfg: DictConfig):
                 optimizers.lr_scheduler.set_cur_nimg(stats.cur_nimg)
 
         # Cleaning and clipping the gradients of the main network.
+        pre_clean_gradients_finite = gradients_are_finite(nets.net)
         with torch.profiler.record_function('clean_and_clip_grads'):
             net_grad_log_dict = maybe_clean_grad_(cfg.training.grad_nan_to_num, nets.net)
             grad_norm_log_dict = maybe_grad_clip_(cfg.model.grad_clip, nets.net)
@@ -200,12 +206,17 @@ def train(cfg: DictConfig):
                 weights_copy_before_step = {n: {k: misc.full_tensor(p).cpu().detach().clone() for k, p in m.named_parameters()} for n, m in nets_to_log._asdict().items() if m is not None and not 'ema' in n}
 
         # Perform the optimization step for the main network.
+        gradients_finite = pre_clean_gradients_finite
         with torch.profiler.record_function('optim_step'):
             if optimizers.grad_scaler is None:
                 optimizers.optimizer.step()
+                optimizer_stepped = gradients_finite
             else:
                 optimizers.grad_scaler.step(optimizers.optimizer)
                 optimizers.grad_scaler.update()
+                # GradScaler skips the underlying optimizer step when any
+                # gradient is non-finite.  Record that as SKIP, never SUCCESS.
+                optimizer_stepped = gradients_finite
 
         # Monitor the actual optimizer step and, for monitored steps, recompute
         # the two losses on the exact same data/targets after the update.
@@ -276,19 +287,21 @@ def train(cfg: DictConfig):
             stats.done = stats.cur_step >= cfg.training.max_steps
 
         # P0-C budget accounting: only a completed optimizer update is counted
-        # as a successful update.  Non-finite training outputs are recorded as
-        # unknown rather than silently counted as success.
-        update_status = UpdateStatus.SUCCESS
-        for value in loss_means.values():
-            detached = value.detach() if isinstance(value, torch.Tensor) else value
-            if isinstance(detached, torch.Tensor) and not bool(torch.isfinite(detached).all()):
-                update_status = UpdateStatus.UNKNOWN
-                break
+        # as a successful update.  Non-finite grads/BGC statuses are classified
+        # from real execution results.
+        bgc_stats_for_budget = None
+        if bgc_step_info is not None:
+            bgc_stats_for_budget = bgc_step_info[2]
+        update_status = classify_update_status(
+            optimizer_stepped=optimizer_stepped,
+            gradients_finite=gradients_finite,
+            bgc_stats=bgc_stats_for_budget,
+        )
         budget_tracker.record_attempt(
             attempt_id,
             update_status,
             ema_updated=bool(should_update_ema and cfg.model.use_ema),
-            optimizer_step=True,
+            optimizer_step=optimizer_stepped,
         )
         stats.attempts = budget_tracker.state.attempts
         stats.successful_updates = budget_tracker.state.successful_updates
@@ -609,7 +622,7 @@ def compute_bgc_post_step_loss_metrics(net, monitor_payloads, cfg) -> dict[str, 
     return metrics
 
 
-def compute_gradients(cfg, net_dp, data: Data, stats, loss_fn, grad_scaler, device, phase: LossPhase, prevent_ddp_sync: bool=False) -> tuple[dict[str, torch.Tensor], int, tuple | None]:
+def compute_gradients(cfg, net_dp, data: Data, stats, loss_fn, grad_scaler, device, phase: LossPhase, prevent_ddp_sync: bool=False, rng_protocol: IndependentRNGProtocol | None=None) -> tuple[dict[str, torch.Tensor], int, tuple | None]:
     losses_log_dict: dict[str, list] = defaultdict(list)
     num_accum_rounds_left = num_accum_rounds = data.batch_info.num_accum_rounds
     num_samples_processed = 0
@@ -656,8 +669,19 @@ def compute_gradients(cfg, net_dp, data: Data, stats, loss_fn, grad_scaler, devi
         loss_fn_kwargs = {}
         if use_gradient_compensation and should_monitor_step_losses:
             loss_fn_kwargs['collect_bgc_monitor'] = True
+        microbatch_index = max(0, int(num_accum_rounds) - int(num_accum_rounds_left) - 1)
+        if rng_protocol is not None:
+            # Each microbatch gets its own stable logical RNG coordinates.
+            rng_protocol.advance(
+                attempt=rng_protocol.attempt,
+                microbatch=microbatch_index,
+            )
         with torch.profiler.record_function(f'loss_fn_{phase}'), misc.maybe_ddp_sync(net_dp, force_sync=num_accum_rounds_left==0 and not prevent_ddp_sync):
-            losses = loss_fn(net=net_dp, x=x, cond=cond, phase=phase, cur_step=stats.cur_step, **loss_fn_kwargs) # <str, [batch_size, num_levels, t, c, h, w] | [batch_size, num_levels]>
+            if rng_protocol is None:
+                losses = loss_fn(net=net_dp, x=x, cond=cond, phase=phase, cur_step=stats.cur_step, **loss_fn_kwargs) # <str, [batch_size, num_levels, t, c, h, w] | [batch_size, num_levels]>
+            else:
+                with use_rng_protocol(rng_protocol):
+                    losses = loss_fn(net=net_dp, x=x, cond=cond, phase=phase, cur_step=stats.cur_step, **loss_fn_kwargs)
 
         if monitor_payloads is not None:
             monitor_payload = losses.pop('__bgc_monitor__', None)
@@ -832,6 +856,16 @@ def init_random_seed(cfg: EasyDict) -> int:
 
 #----------------------------------------------------------------------------
 # Gradient cleaning/cliping utilities.
+
+def gradients_are_finite(net: torch.nn.Module) -> bool:
+    """Return whether all current gradients are finite before an update."""
+    for parameter in net.parameters():
+        if parameter.grad is None:
+            continue
+        if not bool(torch.isfinite(parameter.grad).all()):
+            return False
+    return True
+
 
 def maybe_grad_clip_(grad_clip_cfg: EasyDict, net: torch.nn.Module, suffix: str="") -> dict:
     with torch.profiler.record_function(f'grad_clip{suffix}'):

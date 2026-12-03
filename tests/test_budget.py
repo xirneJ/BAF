@@ -8,6 +8,7 @@ from src.experiment.budget import (
     BudgetState,
     BudgetTracker,
     UpdateStatus,
+    classify_update_status,
     validate_budget_relations,
 )
 
@@ -66,3 +67,25 @@ def test_budget_relation_validation():
         validate_budget_relations(100, 1000, 5000, 5000)
     with pytest.raises(BudgetError):
         BudgetState.from_dict({"version": "wrong"})
+
+
+def test_update_status_classification_from_real_execution_signals():
+    class _BGCStats:
+        def __init__(self, **kwargs):
+            for key, value in kwargs.items():
+                setattr(self, key, value)
+
+    assert classify_update_status(optimizer_stepped=True) == UpdateStatus.SUCCESS
+    assert classify_update_status(optimizer_stepped=False) == UpdateStatus.SKIP
+    assert classify_update_status(
+        optimizer_stepped=False, gradients_finite=False
+    ) == UpdateStatus.SKIP
+    assert classify_update_status(
+        optimizer_stepped=True, bgc_stats=_BGCStats(nonfinite=True)
+    ) == UpdateStatus.UNKNOWN
+    assert classify_update_status(
+        optimizer_stepped=True, bgc_stats=_BGCStats(update_skipped=True)
+    ) == UpdateStatus.SKIP
+    assert classify_update_status(
+        optimizer_stepped=True, bgc_stats=_BGCStats(compensation_infeasible=True)
+    ) == UpdateStatus.PARTIAL

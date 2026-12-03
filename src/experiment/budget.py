@@ -52,6 +52,32 @@ class BudgetState:
         return cls(**data)
 
 
+def classify_update_status(
+    *,
+    optimizer_stepped: bool,
+    gradients_finite: bool = True,
+    bgc_stats: Any = None,
+) -> UpdateStatus:
+    """Classify an actual training attempt from execution results.
+
+    ``optimizer_stepped`` must be derived from the real optimizer/GradScaler
+    path, not from log text.  BGC status is used only when the optimizer path
+    itself executed.
+    """
+    if not optimizer_stepped:
+        return UpdateStatus.SKIP
+    if not gradients_finite:
+        return UpdateStatus.SKIP
+    if bgc_stats is not None:
+        if bool(getattr(bgc_stats, "nonfinite", False)):
+            return UpdateStatus.UNKNOWN
+        if bool(getattr(bgc_stats, "update_skipped", False)):
+            return UpdateStatus.SKIP
+        if bool(getattr(bgc_stats, "compensation_infeasible", False)):
+            return UpdateStatus.PARTIAL
+    return UpdateStatus.SUCCESS
+
+
 class BudgetTracker:
     def __init__(self, state: BudgetState | None = None):
         self.state = state if state is not None else BudgetState()

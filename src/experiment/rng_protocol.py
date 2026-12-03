@@ -23,12 +23,83 @@ from __future__ import annotations
 
 import hashlib
 import json
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any, Iterable
 
 import torch
 
 RNG_PROTOCOL_VERSION = "bgc-rng-protocol-v1"
 RNG_STREAMS = ("data", "class", "noise", "time", "augmentation")
+
+_ACTIVE_PROTOCOL: ContextVar["IndependentRNGProtocol | None"] = ContextVar(
+    "bgc_active_rng_protocol", default=None
+)
+
+
+@contextmanager
+def use_rng_protocol(protocol: "IndependentRNGProtocol"):
+    """Make ``protocol`` available to real loss/sampling call sites."""
+    token = _ACTIVE_PROTOCOL.set(protocol)
+    try:
+        yield protocol
+    finally:
+        _ACTIVE_PROTOCOL.reset(token)
+
+
+def active_protocol() -> "IndependentRNGProtocol | None":
+    return _ACTIVE_PROTOCOL.get()
+
+
+def active_generator(stream: str) -> torch.Generator | None:
+    protocol = active_protocol()
+    if protocol is None:
+        return None
+    return protocol.generator(stream)
+
+
+def stream_rand(
+    shape: tuple[int, ...] | int,
+    *,
+    stream: str,
+    device: torch.device | str = "cpu",
+    dtype: torch.dtype = torch.float32,
+) -> torch.Tensor:
+    if isinstance(shape, int):
+        shape = (shape,)
+    generator = active_generator(stream)
+    if generator is None:
+        return torch.rand(shape, device=device, dtype=dtype)
+    return torch.rand(shape, generator=generator, device=device, dtype=dtype)
+
+
+def stream_randn(
+    shape: tuple[int, ...] | int,
+    *,
+    stream: str,
+    device: torch.device | str = "cpu",
+    dtype: torch.dtype = torch.float32,
+) -> torch.Tensor:
+    if isinstance(shape, int):
+        shape = (shape,)
+    generator = active_generator(stream)
+    if generator is None:
+        return torch.randn(shape, device=device, dtype=dtype)
+    return torch.randn(shape, generator=generator, device=device, dtype=dtype)
+
+
+def stream_randn_like(
+    tensor: torch.Tensor, *, stream: str
+) -> torch.Tensor:
+    generator = active_generator(stream)
+    if generator is None:
+        return torch.randn_like(tensor)
+    return torch.randn(
+        tensor.shape,
+        generator=generator,
+        device=tensor.device,
+        dtype=tensor.dtype,
+    )
 
 
 class RNGProtocolError(RuntimeError):

@@ -17,6 +17,7 @@ from src.utils.training_utils import sample_frames_masks, cut_dct2d_high_freqs, 
 from src.training.perceptual_loss import PerceptualPyramidLoss
 from src.structs import TokenType, LossPhase, TensorLike, BaseLoss
 from src.training.network_utils import load_snapshot
+from src.experiment.rng_protocol import active_generator, stream_rand, stream_randn, stream_randn_like
 
 #----------------------------------------------------------------------------
 # Some constants.
@@ -163,7 +164,7 @@ class DiffusionLoss(BaseLoss):
         sigma = self.sample_sigma(x.shape, x.device) # [b, ...]
         if force_sigma_val is not None:
             sigma.fill_(force_sigma_val)
-        noise_unscaled = misc.randn_like(x) # [b, t, c, h, w]
+        noise_unscaled = stream_randn_like(x, stream="noise") # [b, t, c, h, w]
         noise_scaled = noise_unscaled * sigma # [b, t, c, h, w]
         videos_aug_noised = self.apply_noise(x, noise_scaled, sigma, net) # [b, t, c, h, w]
         sc_latents = self._maybe_compute_sc_latents(net, videos_aug_noised, sigma, cond, augment_labels=augment_labels) # [b, num_latents, lat_dim] or None
@@ -199,7 +200,7 @@ class DiffusionLoss(BaseLoss):
 class EDMLoss(DiffusionLoss):
     def sample_sigma(self, shape: torch.Size, device, cfg=None) -> torch.Tensor:
         cfg = self.cfg if cfg is None else cfg
-        rnd_normal = torch.randn(self._get_sigma_shape(shape), device=device) # [b, ...]
+        rnd_normal = stream_randn(self._get_sigma_shape(shape), stream="time", device=device) # [b, ...]
         return (rnd_normal * cfg.P_std + self.cfg.P_mean).exp() # [b, ...]
 
     def apply_noise(self, videos: torch.Tensor, noise_scaled: torch.Tensor, sigma: torch.Tensor, net: torch.nn.Module) -> torch.Tensor: # pylint: disable=unused-argument
@@ -325,7 +326,7 @@ class AutoEncoderLoss(EDMLoss):
 
     def compute_video_pred(self, net, videos_gt, cond, augment_labels, phase) -> tuple[torch.Tensor, torch.Tensor | None, EasyDict]:
         sigma = self.sample_sigma(videos_gt.shape, videos_gt.device) # [b, ...]
-        noise_unscaled = torch.randn_like(videos_gt) # [b, t, c, h, w]
+        noise_unscaled = stream_randn_like(videos_gt, stream="noise") # [b, t, c, h, w]
         noise_scaled = noise_unscaled * sigma # [b, t, c, h, w]
         videos_aug_noised = self.apply_noise(videos_gt, noise_scaled, sigma, net=net) # [b, t, c, h, w]
         enable_latents_grad = (phase == LossPhase.GenAll and self.cfg.dec_lipschitz_reg.r1_weight > 0) or phase == LossPhase.GenLipReg
@@ -381,11 +382,11 @@ class AlphaFlowLoss(RecFlowLoss):
             beta_distrib = torch.distributions.Beta(torch.tensor([alpha]), torch.tensor([beta]))
             return beta_distrib.sample((batch_size,), device=device)
         elif sampling_cfg.timestep_distrib_type == "uniform":
-            return torch.rand((batch_size,), device=device) * (sampling_cfg.max - sampling_cfg.min) + sampling_cfg.min
+            return stream_rand((batch_size,), stream="time", device=device) * (sampling_cfg.max - sampling_cfg.min) + sampling_cfg.min
         elif sampling_cfg.timestep_distrib_type == "constant":
             return torch.ones((batch_size,), device=device) * sampling_cfg.scale
         elif sampling_cfg.timestep_distrib_type == "arctan":
-            sigma = torch.exp(torch.randn((batch_size,), device=device) * sampling_cfg.scale + sampling_cfg.location)
+            sigma = torch.exp(stream_randn((batch_size,), stream="time", device=device) * sampling_cfg.scale + sampling_cfg.location)
             return 2 / math.pi * torch.atan(sigma)
 
     @beartype
@@ -478,7 +479,7 @@ class AlphaFlowLoss(RecFlowLoss):
 
         # Drop labels, with probability self.cfg.label_dropout, set cond.label[...] to zero vector
         if self.cfg.model.label_dropout > 0.0:
-            label_drop_mask_idx = (torch.rand(cond.label.shape[0], device=cond.label.device) < self.cfg.model.label_dropout)
+            label_drop_mask_idx = (stream_rand(cond.label.shape[0], stream="class", device=cond.label.device) < self.cfg.model.label_dropout)
             drop_mask = cfg_mask_idx & label_drop_mask_idx
             cond.label[drop_mask] = torch.zeros_like(cond.label[drop_mask])
 
@@ -555,7 +556,7 @@ class AlphaFlowLoss(RecFlowLoss):
 
         # Sample t, t_next and alpha, dt = (t - t_next) * alpha
         t, t_next, dt, alpha = self.sample_traj_params(x_aug.shape[0], cur_step, x_aug.device) # [b, 1, 1, 1, 1], [b, 1, 1, 1, 1]
-        noise_unscaled = torch.randn_like(x_aug) # [b, t, c, h, w]
+        noise_unscaled = stream_randn_like(x_aug, stream="noise") # [b, t, c, h, w]
         noise_scaled = noise_unscaled * t # [b, t, c, h, w]
         x_t = self.apply_noise(x_aug, noise_scaled, t, net) # [b, t, c, h, w]
         velocity = noise_unscaled - x_aug # [b, t, c, h, w]
@@ -768,7 +769,7 @@ def sample_logit_norm_time(time_sampling_cfg: EasyDict, shape: torch.Size | tupl
     Time Samples following the Logit Normal distribution of Stable Diffusion 3
     Produces times in [0, 1-eps] following "Flow Straight and Fast: Learning to Generate and Transfer Data with Rectified Flow"
     """
-    randn = misc.randn(shape, device=device) * time_sampling_cfg.scale + time_sampling_cfg.location # [b, ...]
+    randn = stream_randn(shape, stream="time", device=device) * time_sampling_cfg.scale + time_sampling_cfg.location # [b, ...]
     logit_normal = randn.sigmoid() # [b, ...]
     logit_normal_rescaled = logit_normal * (1 - time_sampling_cfg.eps) # [b, ...]. Rescales between [0, 1-eps]
 
@@ -792,8 +793,16 @@ def sample_custom_t_steps(t_steps: list[float], shape: torch.Size | int, device)
     """Sampling uniformly from a list of t_steps."""
     assert len(t_steps) > 0, f"Expected t_steps to be non-empty, but got {t_steps} instead."
     assert all(0.0 <= t <= 1.0 for t in t_steps), f"Expected all t_steps to be in [0, 1], but got {t_steps} instead."
-    t_steps_sampled = np.random.choice(t_steps, size=tuple(shape), replace=True) # [b, ...]
-    t_steps_sampled = torch.from_numpy(t_steps_sampled).float().to(device) # [b, ...]
+    generator = active_generator("time")
+    if generator is None:
+        t_steps_sampled = np.random.choice(t_steps, size=tuple(shape), replace=True) # [b, ...]
+        t_steps_sampled = torch.from_numpy(t_steps_sampled).float().to(device) # [b, ...]
+    else:
+        values = torch.tensor(t_steps, dtype=torch.float32, device=device)
+        indices = torch.randint(
+            len(t_steps), tuple(shape), generator=generator, device=device
+        )
+        t_steps_sampled = values[indices]
 
     return t_steps_sampled
 
