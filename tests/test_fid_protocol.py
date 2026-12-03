@@ -1,0 +1,74 @@
+import copy
+
+import pytest
+
+from src.experiment.fid_protocol import (
+    EvaluationSpec,
+    FIDGuard,
+    FIDProtocolError,
+    FIDSplit,
+    sha256_file,
+)
+
+
+def _guard(tmp_path):
+    dev = tmp_path / "dev_stats.pt"
+    final = tmp_path / "final_stats.pt"
+    dev.write_bytes(b"dev-reference")
+    final.write_bytes(b"final-reference")
+    guard = FIDGuard(expected_detector_id="detector-v1", expected_preprocess_id="prep-v1")
+    guard.register_reference(str(dev), FIDSplit.DEV)
+    guard.register_reference(str(final), FIDSplit.FINAL)
+    return guard, dev, final
+
+
+def _spec(split, checkpoint_id="ckpt-a", config_id="U-d0.1", nfe=1):
+    return EvaluationSpec(
+        config_id=config_id,
+        checkpoint_id=checkpoint_id,
+        checkpoint_sha256="a" * 64,
+        split=split,
+        nfe=nfe,
+    )
+
+
+def test_dev_and_final_use_distinct_references_and_are_traceable(tmp_path):
+    guard, dev, final = _guard(tmp_path)
+    dev_result = guard.evaluate(_spec(FIDSplit.DEV), lambda spec, ref: (1.25, 5000))
+    final_result = guard.evaluate(_spec(FIDSplit.FINAL), lambda spec, ref: (2.5, 5000))
+    assert dev_result.reference_sha256 == sha256_file(str(dev))
+    assert final_result.reference_sha256 == sha256_file(str(final))
+    assert dev_result.fid == 1.25 and final_result.fid == 2.5
+    assert guard.results_for_split(FIDSplit.DEV) == [dev_result]
+    assert guard.results_for_split(FIDSplit.FINAL) == [final_result]
+
+
+def test_final_is_one_shot_and_cannot_be_used_for_selection(tmp_path):
+    guard, *_ = _guard(tmp_path)
+    spec = _spec(FIDSplit.FINAL)
+    guard.evaluate(spec, lambda spec, ref: (2.0, 5000))
+    with pytest.raises(FIDProtocolError):
+        guard.evaluate(spec, lambda spec, ref: (2.0, 5000))
+    with pytest.raises(FIDProtocolError):
+        guard.select_shortlist(["U-d0.1"])
+
+
+def test_reference_hash_mismatch_and_missing_reference_fail_closed(tmp_path):
+    guard, dev, final = _guard(tmp_path)
+    dev.write_bytes(b"tampered")
+    with pytest.raises(FIDProtocolError):
+        guard.evaluate(_spec(FIDSplit.DEV), lambda spec, ref: (1.0, 5000))
+
+    guard2 = FIDGuard(expected_detector_id="detector-v1", expected_preprocess_id="prep-v1")
+    with pytest.raises(FIDProtocolError):
+        guard2.register_reference(str(tmp_path / "missing.pt"), FIDSplit.DEV)
+
+
+def test_manifest_records_protocol_reference_hashes_without_final_reuse(tmp_path):
+    guard, dev, final = _guard(tmp_path)
+    guard.evaluate(_spec(FIDSplit.DEV), lambda spec, ref: (1.0, 5000))
+    manifest = guard.export_manifest()
+    assert manifest["protocol_version"]
+    assert manifest["references"]["dev"]["sha256"] == sha256_file(str(dev))
+    assert manifest["references"]["final"]["sha256"] == sha256_file(str(final))
+    assert guard.select_shortlist(["U-d0.1"]) == ["U-d0.1"]
