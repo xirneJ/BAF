@@ -23,7 +23,7 @@ python -m pytest -q tests p0/tests
 预期（干净 checkout 的已跟踪测试）：
 
 ```text
-242 passed
+244 passed
 ```
 
 本地开发目录若额外存在未跟踪的 P0-A 测试文件，数量会更高；不要把未跟踪测试计入
