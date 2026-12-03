@@ -20,13 +20,14 @@ python -c "import torch; print(torch.__version__, torch.cuda.is_available())"
 python -m pytest -q tests p0/tests
 ```
 
-预期：
+预期（干净 checkout 的已跟踪测试）：
 
 ```text
-226 passed, 2 skipped
+162 passed
 ```
 
-2 个 skipped 是 Windows 专用 multi-worker 测试，在 Linux 上应当执行而不是跳过。
+本地开发目录若额外存在未跟踪的 P0-A 测试文件，数量会更高；不要把未跟踪测试计入
+仓库正式测试基线。Linux 上 multi-worker 测试不应 skip。
 失败时收集：
 
 ```bash
