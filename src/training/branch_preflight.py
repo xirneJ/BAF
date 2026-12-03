@@ -18,6 +18,13 @@ from src.training import resume_policy as checkpoint_utils
 from src.utils import misc
 
 
+def _comparable_stats(stats: Any) -> dict[str, Any]:
+    payload = asdict(stats) if not isinstance(stats, dict) else dict(stats)
+    # Wall-clock start time is not branch-relevant state.
+    payload.pop("start_time", None)
+    return payload
+
+
 def capture_branch_preflight(
     path: str,
     *,
@@ -45,7 +52,7 @@ def capture_branch_preflight(
             if optimizers.grad_scaler is not None
             else None
         ),
-        "stats": asdict(stats),
+        "stats": _comparable_stats(stats),
         "data_state": checkpoint_utils.capture_data_state(data),
         "data_states": checkpoint_utils.collect_rank_data_states(data),
         "rng_states": checkpoint_utils.collect_rank_rng_states(),
@@ -70,6 +77,11 @@ def compare_branch_preflights(
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     i1 = torch.load(i1_path, map_location="cpu", weights_only=False)
     i2 = torch.load(i2_path, map_location="cpu", weights_only=False)
+    # Backward compatibility for preflight files written before start_time was
+    # excluded. Wall-clock start time is not a branch-state coordinate.
+    for payload in (i1, i2):
+        if isinstance(payload.get("stats"), dict):
+            payload["stats"].pop("start_time", None)
     for label, payload in (("i1", i1), ("i2", i2)):
         source_id = payload.get("source_checkpoint_id")
         source_sha = payload.get("source_checkpoint_sha256")

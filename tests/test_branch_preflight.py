@@ -26,7 +26,9 @@ def _payload(seed=1, source_id="source.pt", source_sha="a" * 64):
 
 def test_branch_preflight_compares_only_non_adam_state(tmp_path):
     i1 = _payload()
+    i1["stats"]["start_time"] = 1.0
     i2 = copy.deepcopy(i1)
+    i2["stats"]["start_time"] = 2.0
     # Adam history is intentionally absent from this branch-start payload.
     p1 = tmp_path / "i1.pt"
     p2 = tmp_path / "i2.pt"

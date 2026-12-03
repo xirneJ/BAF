@@ -549,14 +549,25 @@ def non_adam_state_signature(snapshot: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def non_adam_state_diff(left: dict[str, Any], right: dict[str, Any]) -> list[str]:
+    left_signature = non_adam_state_signature(left)
+    right_signature = non_adam_state_signature(right)
+    keys = set(left_signature) | set(right_signature)
+    return [
+        key
+        for key in sorted(keys)
+        if not _state_equal(left_signature.get(key), right_signature.get(key))
+    ]
+
+
 def assert_non_adam_state_equal(
     left: dict[str, Any], right: dict[str, Any]
 ) -> None:
-    left_signature = non_adam_state_signature(left)
-    right_signature = non_adam_state_signature(right)
-    if not _state_equal(left_signature, right_signature):
+    differences = non_adam_state_diff(left, right)
+    if differences:
         raise ResumePolicyError(
-            "I1/I2 non-Adam state differs; the two branches are not comparable."
+            "I1/I2 non-Adam state differs; the two branches are not comparable. "
+            f"Different fields: {differences}."
         )
 
 
