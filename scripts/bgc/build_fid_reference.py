@@ -91,6 +91,8 @@ def main() -> int:
                     "dataset.num_workers=0",
                     "dataset.persistent_workers=false",
                     "dataset.prefetch_factor=null",
+                    "dataset.print_exceptions=true",
+                    "dataset.print_traceback=true",
                     "dataset.batch_size=50",
                     "dataset.batch_gpu=50",
                     "dataset.num_accum_rounds=1",
@@ -103,6 +105,10 @@ def main() -> int:
             dataset = data.dataset
         if len(dataset) != args.count:
             raise SystemExit(f"Dataset has {len(dataset)} items, expected {args.count}.")
+        try:
+            dataset[0]
+        except Exception as exc:
+            raise SystemExit(f"Direct dataset read failed: {exc!r}") from exc
 
         opts = EasyDict(
             dataset=dataset,
