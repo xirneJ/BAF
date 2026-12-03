@@ -333,3 +333,44 @@ and EMA does not advance for `skip`, and that attempt count does advance.
 ```bash
 python -m pytest -q tests p0/tests
 ```
+
+## 16. Approved Dev/Final split and reference generation
+
+The split rule was explicitly approved: per class, sort the 50 val files by
+filename and assign 0-9 meta_train, 10-14 meta_holdout, 15-19 dev, 20-49 final.
+
+Dry-run:
+
+```bash
+python scripts/bgc/create_p0_splits.py \
+  --flat-dir data/imagenet_afp_broken/val \
+  --out-dir p0_splits
+```
+
+Write once (refuses to overwrite without --force):
+
+```bash
+python scripts/bgc/create_p0_splits.py \
+  --flat-dir data/imagenet_afp_broken/val \
+  --out-dir p0_splits \
+  --write
+```
+
+Build references from the approved split files only:
+
+```bash
+python scripts/bgc/build_fid_reference.py \
+  --split-file p0_splits/dev.txt \
+  --image-dir data/imagenet_afp_broken/val \
+  --count 5000 \
+  --out data/stats/bgc-dev-5k-inception-2015-12-05-stat-mean_cov.pkl
+
+python scripts/bgc/build_fid_reference.py \
+  --split-file p0_splits/final.txt \
+  --image-dir data/imagenet_afp_broken/val \
+  --count 30000 \
+  --out data/stats/bgc-final-30k-inception-2015-12-05-stat-mean_cov.pkl
+```
+
+Each output has a sidecar `*.manifest.json` with split hash, reference hash,
+count, detector and resize settings.
