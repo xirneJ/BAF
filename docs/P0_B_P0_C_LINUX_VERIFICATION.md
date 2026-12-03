@@ -23,7 +23,7 @@ python -m pytest -q tests p0/tests
 预期（干净 checkout 的已跟踪测试）：
 
 ```text
-244 passed
+246 passed
 ```
 
 本地开发目录若额外存在未跟踪的 P0-A 测试文件，数量会更高；不要把未跟踪测试计入
@@ -234,13 +234,40 @@ python scripts/evaluate.py \
 
 ## 11. I1/I2 分支构造器
 
-真实训练入口仍按 I1/I2 两个独立实验启动。P3 调度器通过：
+真实训练入口支持 branch-start preflight。先分别用 I1/I2 的完整训练命令加载分支，
+但不执行 optimizer update：
 
-```python
-scheduler.construct_branch_pair(
-    "I1-...", "I2-...", network_utils.load_i1_i2_branch_pair, ...
-)
+```bash
+export BGC_BRANCH_PREFLIGHT=/tmp/bgc-branch-preflight/i1.pt
+<真实 I1 训练命令>
+unset BGC_BRANCH_PREFLIGHT
+
+export BGC_BRANCH_PREFLIGHT=/tmp/bgc-branch-preflight/i2.pt
+<真实 I2 训练命令>
+unset BGC_BRANCH_PREFLIGHT
+
+python scripts/bgc/compare_branch_preflight.py \
+  --i1 /tmp/bgc-branch-preflight/i1.pt \
+  --i2 /tmp/bgc-branch-preflight/i2.pt
 ```
 
-要求调用真实的 `load_i1_i2_branch_pair`，由它执行 source ID/hash 和非 Adam 状态比较。
-当前 CPU 集成测试已覆盖该函数；真实训练进程的自动 pair preflight 仍需在服务器上执行一次。
+也可以把两条命令交给自动 launcher：
+
+```bash
+python scripts/bgc/launch_p3_pair.py \
+  --i1-cmd '<真实 I1 训练命令>' \
+  --i2-cmd '<真实 I2 训练命令>' \
+  --workdir "$PWD"
+```
+
+预期：
+
+```text
+BRANCH_PREFLIGHT_OK
+```
+
+该检查实际调用训练入口的 `load_states`，比较 Student、EMA、Scheduler、
+GradScaler、stats、data state、RNG、optimizer 类型和参数组；I1/I2 只允许 Adam
+历史不同。
+
+## 12. 53 配置调度 dry-run

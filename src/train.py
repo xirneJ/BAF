@@ -90,6 +90,33 @@ def train(cfg: DictConfig):
         # (e.g. a 1-step smoke source). The continuation budget determines
         # whether training is actually done.
         stats.done = False
+
+    # Real I1/I2 branch-start preflight: load the branch, write non-Adam state,
+    # then exit before any optimizer update. This is called by the P3 pair
+    # launcher and compared with the other branch.
+    branch_preflight_prefix = os.environ.get('BGC_BRANCH_PREFLIGHT')
+    if branch_preflight_prefix:
+        from src.training.branch_preflight import capture_branch_preflight
+
+        rank = dist.get_rank()
+        world_size = dist.get_world_size()
+        branch_path = (
+            branch_preflight_prefix
+            if world_size == 1
+            else f'{branch_preflight_prefix}.rank{rank}'
+        )
+        capture_branch_preflight(
+            branch_path,
+            nets=nets,
+            optimizers=optimizers,
+            data=data,
+            stats=stats,
+            source_checkpoint_id=resume_cfg.source_checkpoint_id,
+            source_checkpoint_sha256=resume_cfg.source_checkpoint_sha256,
+        )
+        dist.barrier()
+        dist.loginfo0(f'BRANCH_PREFLIGHT_WRITTEN {branch_path}')
+        return
     nets_to_log = nets if cfg.wandb.log_ema_stats else Nets(net=nets.net, ema=None)
     net_named_parameters = ema_named_parameters = None # dict cache for the model.
 
