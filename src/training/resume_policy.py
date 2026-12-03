@@ -13,6 +13,7 @@ import json
 import os
 import random
 import tempfile
+import uuid
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -432,9 +433,19 @@ def write_checkpoint_file(
     """Atomically save a checkpoint and its sidecar SHA256 manifest."""
     parent = os.path.dirname(os.path.abspath(checkpoint_path))
     os.makedirs(parent, exist_ok=True)
-    temp_path = f"{checkpoint_path}.tmp"
-    torch.save(snapshot, temp_path)
-    os.replace(temp_path, checkpoint_path)
+    # Unique temporary path: a killed/full-disk save must not leave a
+    # half-written file that a later save reuses or that is mistaken for a
+    # valid checkpoint.
+    temp_path = f"{checkpoint_path}.tmp.{os.getpid()}.{uuid.uuid4().hex}"
+    try:
+        torch.save(snapshot, temp_path)
+        os.replace(temp_path, checkpoint_path)
+    except BaseException:
+        try:
+            if os.path.isfile(temp_path):
+                os.remove(temp_path)
+        finally:
+            raise
 
     sha256 = _sha256_file(checkpoint_path)
     manifest = {
