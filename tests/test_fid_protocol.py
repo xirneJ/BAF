@@ -1,4 +1,5 @@
 import copy
+from types import SimpleNamespace
 
 import pytest
 
@@ -9,6 +10,7 @@ from src.experiment.fid_protocol import (
     FIDSplit,
     sha256_file,
 )
+from src.experiment.fid_evaluation import extract_fid_value, record_fid_result
 
 
 def _guard(tmp_path):
@@ -72,3 +74,63 @@ def test_manifest_records_protocol_reference_hashes_without_final_reuse(tmp_path
     assert manifest["references"]["dev"]["sha256"] == sha256_file(str(dev))
     assert manifest["references"]["final"]["sha256"] == sha256_file(str(final))
     assert guard.select_shortlist(["U-d0.1"]) == ["U-d0.1"]
+
+
+def test_extract_fid_value_supports_evaluator_result_shapes():
+    assert extract_fid_value({"fid": 1.5}, "fid") == (1.5, 0)
+    assert extract_fid_value({"metric": {"fid": 2.5, "count": 5000}}, "metric") == (2.5, 5000)
+    assert extract_fid_value({"fid50k_full": 3.5}, "anything") == (3.5, 0)
+
+
+def test_evaluation_entry_records_dev_result_and_rejects_final_reuse(tmp_path):
+    dev = tmp_path / "dev.pkl"
+    final = tmp_path / "final.pkl"
+    dev.write_bytes(b"dev")
+    final.write_bytes(b"final")
+    ckpt = tmp_path / "ckpt.pt"
+    ckpt.write_bytes(b"checkpoint")
+    cfg = SimpleNamespace(
+        fid_guard=SimpleNamespace(
+            enabled=True,
+            split="dev",
+            config_id="U-d0.1",
+            checkpoint_id="ckpt.pt",
+            checkpoint_sha256=sha256_file(str(ckpt)),
+            nfe=1,
+            eval_seed=0,
+            frame_seed=1,
+            detector_id="detector-v1",
+            preprocess_id="prep-v1",
+            dev_reference=str(dev),
+            final_reference=str(final),
+            manifest_path=str(tmp_path / "fid-manifest.json"),
+            code_version="test",
+        )
+    )
+    result = record_fid_result(
+        cfg,
+        results={"fid": 1.25},
+        metric_name="fid",
+        checkpoint_path=str(ckpt),
+        checkpoint_id="ckpt.pt",
+    )
+    assert result.fid == 1.25
+    assert (tmp_path / "fid-manifest.json").is_file()
+
+    cfg.fid_guard.split = "final"
+    final_result = record_fid_result(
+        cfg,
+        results={"fid": 2.0},
+        metric_name="fid",
+        checkpoint_path=str(ckpt),
+        checkpoint_id="ckpt.pt",
+    )
+    assert final_result.fid == 2.0
+    with pytest.raises(FIDProtocolError):
+        record_fid_result(
+            cfg,
+            results={"fid": 2.0},
+            metric_name="fid",
+            checkpoint_path=str(ckpt),
+            checkpoint_id="ckpt.pt",
+        )

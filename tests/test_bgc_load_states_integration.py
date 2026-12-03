@@ -350,3 +350,40 @@ def test_real_i1_i2_branch_constructor_runs_consistency_check(tmp_path, monkeypa
             i2_optimizers=i2_optimizers,
             i2_data=i2_data,
         )
+
+
+def test_branch_constructor_rejects_different_source_paths(tmp_path, monkeypatch):
+    first_path, cfg, *_ = _make_source(tmp_path, monkeypatch)
+    second_dir = tmp_path / "second"
+    second_dir.mkdir()
+    second_path, *_ = _make_source(second_dir, monkeypatch)
+    _snapshot, first_manifest = rp.read_checkpoint_file(first_path, require_manifest=True)
+    _snapshot, second_manifest = rp.read_checkpoint_file(second_path, require_manifest=True)
+
+    from dataclasses import replace
+
+    i1_resume = replace(
+        _resume_config(first_path, "i1"),
+        source_checkpoint_id=first_manifest["checkpoint_id"],
+        source_checkpoint_sha256=first_manifest["checkpoint_sha256"],
+    )
+    i2_resume = replace(
+        _resume_config(second_path, "i2"),
+        source_checkpoint_id=second_manifest["checkpoint_id"],
+        source_checkpoint_sha256=second_manifest["checkpoint_sha256"],
+    )
+    model_a, ema_a, opt_a = _make_modules()
+    model_b, ema_b, opt_b = _make_modules()
+    with pytest.raises(rp.ResumePolicyError):
+        network_utils.load_i1_i2_branch_pair(
+            i1_resume_cfg=i1_resume,
+            i1_cfg=cfg,
+            i1_nets=Nets(net=model_a, ema=ema_a),
+            i1_optimizers=opt_a,
+            i1_data=_FakeData(),
+            i2_resume_cfg=i2_resume,
+            i2_cfg=cfg,
+            i2_nets=Nets(net=model_b, ema=ema_b),
+            i2_optimizers=opt_b,
+            i2_data=_FakeData(),
+        )

@@ -23,7 +23,7 @@ python -m pytest -q tests p0/tests
 预期（干净 checkout 的已跟踪测试）：
 
 ```text
-162 passed
+242 passed
 ```
 
 本地开发目录若额外存在未跟踪的 P0-A 测试文件，数量会更高；不要把未跟踪测试计入
@@ -177,8 +177,70 @@ I2 将 `resume_policy` 改为 `i2`、`optimizer_state_policy` 改为 `restore`�
 
 ## 8. 需要人工审查的边界
 
-- attempt 级 class/noise/time 采样：当前协议模块已提供独立流和状态，但真实 loss
-  采样调用点的注入仍需用户在服务器上以短流程核验；
-- FID Dev/Final guard 已提供程序级保护，真实 detector/reference stats 的生成和
-  哈希验证仍需服务器执行；
+- attempt 级 class/noise/time 采样：协议模块已接入真实 loss 的 time/noise/class-dropout 采样点；
+- FID Dev/Final guard 已接入 `scripts/evaluate.py` 的可选 `fid_guard` 配置；
 - CUDA/NCCL/DDP 运行时结果不能由本地 Windows CPU 测试替代。
+
+## 9. 53 配置调度 dry-run
+
+```bash
+python scripts/bgc/scheduler.py \
+  --n-pilot 100 --n-pre 1000 --n-main 5000 --n-post 4000 --n-confirm 1000
+```
+
+预期：
+
+```text
+unique_configs=53
+{"P1": 5, "P2": 16, "P3": 32}
+P1/P2/P3/P4 dry-run only; no experiments launched.
+```
+
+该命令只生成计划，不启动训练。P4 候选必须显式给出，不存在自动 Dev FID 阈值。
+
+## 10. FID Dev/Final guard
+
+在 `configs/evaluate.yaml` 中启用（路径按服务器实际 reference 文件填写）：
+
+```yaml
+fid_guard:
+  enabled: true
+  split: dev
+  config_id: U-d0.1
+  nfe: 1
+  detector_id: inception
+  preprocess_id: rearrange_videos_v1
+  dev_reference: /path/to/dev-reference-stats.pkl
+  final_reference: /path/to/final-reference-stats.pkl
+  manifest_path: /path/to/fid-guard-manifest.json
+```
+
+然后执行正常 evaluation：
+
+```bash
+python scripts/evaluate.py \
+  ckpt.path=/path/to/snapshot.pt \
+  metrics=[fid50k_full] \
+  save_path=/tmp/fid-result.json
+```
+
+预期：
+
+- reference hash 不匹配时立即失败；
+- Final 同一 config/checkpoint/NFE 第二次评价被 manifest guard 拒绝；
+- 结果 manifest 记录 checkpoint、NFE、reference hash 和代码版本。
+
+不得用 Final 结果做候选选择。
+
+## 11. I1/I2 分支构造器
+
+真实训练入口仍按 I1/I2 两个独立实验启动。P3 调度器通过：
+
+```python
+scheduler.construct_branch_pair(
+    "I1-...", "I2-...", network_utils.load_i1_i2_branch_pair, ...
+)
+```
+
+要求调用真实的 `load_i1_i2_branch_pair`，由它执行 source ID/hash 和非 Adam 状态比较。
+当前 CPU 集成测试已覆盖该函数；真实训练进程的自动 pair preflight 仍需在服务器上执行一次。

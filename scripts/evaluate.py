@@ -114,6 +114,23 @@ def evaluate(cfg: DictConfig):
         results[metric] = result_dict
         if dist.is_main_process():
             metric_main.report_metric(result_dict, run_dir=None, snapshot_path=snapshot_path, save_result=False)
+            if cfg.get('fid_guard') is not None and cfg.fid_guard.get('enabled', False):
+                from src.experiment.fid_evaluation import record_fid_result
+
+                checkpoint_path = snapshot_path or (
+                    cfg.ckpt.get('path') if cfg.get('ckpt') is not None else None
+                )
+                assert checkpoint_path is not None, 'fid_guard requires a checkpoint path.'
+                record_fid_result(
+                    cfg,
+                    results=results,
+                    metric_name=metric,
+                    checkpoint_path=checkpoint_path,
+                    checkpoint_id=(
+                        cfg.fid_guard.get('checkpoint_id')
+                        or os.path.basename(checkpoint_path)
+                    ),
+                )
         if cfg.verbose:
             dist.print0()
 
