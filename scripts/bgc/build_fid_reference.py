@@ -34,17 +34,30 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _make_flat_view(image_dir: Path, names: list[str], root: Path) -> Path:
+def _make_flat_view(image_dir: Path, names: list[str], root: Path, raw_dir: Path | None) -> Path:
     view = root / "view"
     view.mkdir(parents=True, exist_ok=True)
     for name in names:
         source = image_dir / name
-        if not (source.exists() or source.is_symlink()):
+        if source.exists():
+            image_source = source
+        elif source.is_symlink():
+            # The flat view may point at an old AFP location.  Resolve the
+            # wnid/filename from the symlink text and use the verified raw val
+            # tree instead.
+            if raw_dir is None:
+                raise FileNotFoundError(f"Broken split image symlink: {source}")
+            link_target = Path(os.readlink(source))
+            wnid = link_target.parent.name
+            image_source = raw_dir / wnid / link_target.name
+        else:
             raise FileNotFoundError(f"Split image does not exist: {source}")
+        if not (image_source.exists() or image_source.is_symlink()):
+            raise FileNotFoundError(f"Resolved image does not exist: {image_source}")
         target = view / name
         if target.exists() or target.is_symlink():
             continue
-        os.symlink(os.path.abspath(source), target)
+        os.symlink(os.path.abspath(image_source), target)
         meta = image_dir / name.replace(".jpeg", ".meta.json")
         if meta.exists() or meta.is_symlink():
             os.symlink(os.path.abspath(meta), view / meta.name)
@@ -55,6 +68,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--split-file", required=True)
     parser.add_argument("--image-dir", required=True)
+    parser.add_argument("--raw-dir", default=None, help="Verified raw val dir for broken flat symlinks")
     parser.add_argument("--out", required=True)
     parser.add_argument("--count", type=int, required=True)
     parser.add_argument("--batch-size", type=int, default=50)
@@ -64,6 +78,7 @@ def main() -> int:
 
     split_file = Path(args.split_file).resolve()
     image_dir = Path(args.image_dir).resolve()
+    raw_dir = Path(args.raw_dir).resolve() if args.raw_dir else None
     out = Path(args.out).resolve()
     names = [line.strip() for line in split_file.read_text(encoding="utf-8").splitlines() if line.strip()]
     if len(names) != args.count:
@@ -74,7 +89,7 @@ def main() -> int:
     out.parent.mkdir(parents=True, exist_ok=True)
     work_root = Path(tempfile.mkdtemp(prefix=f".fid-ref-{args.count}-", dir=str(out.parent)))
     try:
-        view = _make_flat_view(image_dir, names, work_root)
+        view = _make_flat_view(image_dir, names, work_root, raw_dir)
         dist.init()
         device = torch.device(args.device)
         with initialize(config_path="../../configs", version_base="1.2"):
@@ -139,6 +154,7 @@ def main() -> int:
         "split_file": str(split_file),
         "split_sha256": _sha256(split_file),
         "image_dir": str(image_dir),
+        "raw_dir": str(raw_dir) if raw_dir is not None else None,
         "out": str(out),
         "sha256": digest,
         "count": args.count,
