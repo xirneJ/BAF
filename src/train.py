@@ -292,9 +292,27 @@ def train(cfg: DictConfig):
                     cfg, stats, loss_means, net_grad_log_dict, grad_norm_log_dict, extra=local_metrics_extra,
                 )
 
+        # Classify the real update before EMA so EMA never advances on a
+        # skipped/partial/unknown optimizer outcome.
+        bgc_stats_for_budget = None
+        if bgc_step_info is not None:
+            bgc_stats_for_budget = bgc_step_info[2]
+        forced_status = os.environ.get('BGC_DEBUG_FORCE_UPDATE_STATUS')
+        if forced_status:
+            update_status = UpdateStatus(forced_status)
+        else:
+            update_status = classify_update_status(
+                optimizer_stepped=optimizer_stepped,
+                gradients_finite=gradients_finite,
+                bgc_stats=bgc_stats_for_budget,
+            )
+        ema_should_advance = (
+            should_update_ema and cfg.model.use_ema and update_status == UpdateStatus.SUCCESS
+        )
+
         # Maybe update the EMA.
-        ema_beta, net_named_parameters, ema_named_parameters = update_ema(cfg, nets.net, nets.ema, stats, net_named_parameters, ema_named_parameters) if should_update_ema and cfg.model.use_ema else (1.0, None, None)
-        if should_update_ema and cfg.model.use_ema:
+        ema_beta, net_named_parameters, ema_named_parameters = update_ema(cfg, nets.net, nets.ema, stats, net_named_parameters, ema_named_parameters) if ema_should_advance else (1.0, None, None)
+        if ema_should_advance:
             stats.ema_updates += 1
 
         with torch.profiler.record_function('stats_log_and_update'):
@@ -316,18 +334,10 @@ def train(cfg: DictConfig):
         # P0-C budget accounting: only a completed optimizer update is counted
         # as a successful update.  Non-finite grads/BGC statuses are classified
         # from real execution results.
-        bgc_stats_for_budget = None
-        if bgc_step_info is not None:
-            bgc_stats_for_budget = bgc_step_info[2]
-        update_status = classify_update_status(
-            optimizer_stepped=optimizer_stepped,
-            gradients_finite=gradients_finite,
-            bgc_stats=bgc_stats_for_budget,
-        )
         budget_tracker.record_attempt(
             attempt_id,
             update_status,
-            ema_updated=bool(should_update_ema and cfg.model.use_ema),
+            ema_updated=ema_should_advance,
             optimizer_step=optimizer_stepped,
         )
         stats.attempts = budget_tracker.state.attempts

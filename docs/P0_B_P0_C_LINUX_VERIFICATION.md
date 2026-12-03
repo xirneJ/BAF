@@ -302,3 +302,34 @@ RNG_PAIRING_CHECKPOINT_SKIP_OK
 checkpoint 恢复下的配对。
 
 ## 12. 53 配置调度 dry-run
+
+## 13. Dev/Final data read-only audit
+
+```bash
+python scripts/bgc/audit_dev_final_data.py \
+  --data-root data \
+  --stats-root data/stats \
+  --hash-files \
+  --output /tmp/dev-final-data-audit.json
+```
+
+The audit is read-only. It does not create, move, delete or select Dev/Final samples.
+Train/val/50k statistics must not be treated as Dev 5k or Final 30k without
+research-owner confirmation.
+
+## 14. Budget status smoke
+
+The training loop supports an engineering-only status override for short smokes:
+
+```bash
+BGC_DEBUG_FORCE_UPDATE_STATUS=skip <short training command>
+```
+
+This does not create formal results. Check that successful_updates does not advance
+and EMA does not advance for `skip`, and that attempt count does advance.
+
+## 15. Final test command
+
+```bash
+python -m pytest -q tests p0/tests
+```
