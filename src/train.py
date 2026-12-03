@@ -80,6 +80,11 @@ def train(cfg: DictConfig):
     )
     if budget_tracker.state.successful_updates >= cfg.training.max_steps:
         stats.done = True
+    else:
+        # A source checkpoint may have been saved at a different max_steps
+        # (e.g. a 1-step smoke source). The continuation budget determines
+        # whether training is actually done.
+        stats.done = False
     nets_to_log = nets if cfg.wandb.log_ema_stats else Nets(net=nets.net, ema=None)
     net_named_parameters = ema_named_parameters = None # dict cache for the model.
 
