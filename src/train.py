@@ -32,6 +32,8 @@ from src.training.gradient_compensation import (
 from src.data import Data, construct_full_cond_from_batch, construct_inputs_from_batch, get_dp_data_subset
 from src.structs import Nets, Optimizers, ResumeConfig, LossPhase
 from src.data.utils import inf_loop_dataloader
+from src.experiment.budget import BudgetState, BudgetTracker, UpdateStatus
+from src.experiment.rng_protocol import IndependentRNGProtocol
 
 #----------------------------------------------------------------------------
 
@@ -54,11 +56,30 @@ def train(cfg: DictConfig):
     _start_time = time.time()
     dist.init_random_state_and_cuda(seed, cfg.training.cudnn_benchmark, allow_tf32=cfg.training.allow_tf32)
 
-    data: Data = Data.init_from_cfg(cfg.dataset)
+    data: Data = Data.init_from_cfg(cfg.dataset, seed=seed)
     logging_utils.print_training_options(cfg, data, resumed_snapshot=resume_cfg.ckpt_path)
 
     # TODO: split the initializion into multiple simpler functions.
     nets, optimizers, loss_fn, vis, stats = network_utils.init_modules(cfg=cfg, device=device, start_time=_start_time, data=data, resume_cfg=resume_cfg)
+    # P0-C: versioned independent RNG protocol and successful-update budget.
+    # The protocol state is checkpointed through TrainingStats; the budget is
+    # restored from the same snapshot and never conflates attempt IDs with
+    # successful optimizer updates.
+    rng_protocol = IndependentRNGProtocol(
+        seed=seed,
+        rank=dist.get_rank(),
+        attempt=int(stats.attempts),
+        microbatch=0,
+    )
+    if stats.rng_protocol_state is not None:
+        rng_protocol.load_state_dict(stats.rng_protocol_state)
+    budget_tracker = (
+        BudgetTracker(BudgetState.from_dict(stats.budget_state))
+        if stats.budget_state is not None
+        else BudgetTracker()
+    )
+    if budget_tracker.state.successful_updates >= cfg.training.max_steps:
+        stats.done = True
     nets_to_log = nets if cfg.wandb.log_ema_stats else Nets(net=nets.net, ema=None)
     net_named_parameters = ema_named_parameters = None # dict cache for the model.
 
@@ -92,6 +113,8 @@ def train(cfg: DictConfig):
     dist.loginfo0('Entering the main training loop...')
 
     while not stats.done:
+        attempt_id = budget_tracker.begin_attempt()
+        rng_protocol.advance(attempt=attempt_id, microbatch=0)
         if not profiler is None:
             profiler.step()
         # Perfom logging before the update so we catch the init (which might be important) at the very beginning.
@@ -246,6 +269,31 @@ def train(cfg: DictConfig):
             stats.cur_nimg += num_samples_processed
             stats.cur_step += 1
             stats.done = stats.cur_step >= cfg.training.max_steps
+
+        # P0-C budget accounting: only a completed optimizer update is counted
+        # as a successful update.  Non-finite training outputs are recorded as
+        # unknown rather than silently counted as success.
+        update_status = UpdateStatus.SUCCESS
+        for value in loss_means.values():
+            detached = value.detach() if isinstance(value, torch.Tensor) else value
+            if isinstance(detached, torch.Tensor) and not bool(torch.isfinite(detached).all()):
+                update_status = UpdateStatus.UNKNOWN
+                break
+        budget_tracker.record_attempt(
+            attempt_id,
+            update_status,
+            ema_updated=bool(should_update_ema and cfg.model.use_ema),
+            optimizer_step=True,
+        )
+        stats.attempts = budget_tracker.state.attempts
+        stats.successful_updates = budget_tracker.state.successful_updates
+        stats.next_attempt_id = budget_tracker.state.next_attempt_id
+        stats.ema_updates = budget_tracker.state.ema_updates
+        stats.rng_protocol_state = rng_protocol.state_dict()
+        stats.budget_state = budget_tracker.state_dict()
+        # The formal stopping budget is successful generative updates, not
+        # attempts or skipped/partial/unknown outcomes.
+        stats.done = budget_tracker.state.successful_updates >= cfg.training.max_steps
 
         with torch.profiler.record_function('ctrl_state_update'):
             should_check_ctrl = cfg.training.freqs.ctrl_check is not None and stats.cur_step % cfg.training.freqs.ctrl_check == 0

@@ -233,7 +233,7 @@ def load_states(cfg, nets: Nets, optimizers: Optimizers, resume_cfg: ResumeConfi
             torch.distributed.barrier() # other ranks follow
 
     if resume_cfg.requires_checkpoint_protocol:
-        required = {'rng_states', 'data_state', 'checkpoint_meta'}
+        required = {'rng_states', 'data_states', 'data_state', 'checkpoint_meta'}
         missing = required - set(snapshot)
         if missing:
             raise checkpoint_utils.CheckpointIntegrityError(
@@ -324,8 +324,11 @@ def load_states(cfg, nets: Nets, optimizers: Optimizers, resume_cfg: ResumeConfi
                 raise checkpoint_utils.UnsupportedStateError(
                     "data_policy='restore' requires a data object."
                 )
-            checkpoint_utils.restore_data_state(
-                data, snapshot.get('data_state'), required=True
+            data_states = snapshot.get('data_states')
+            if data_states is None:
+                data_states = [snapshot.get('data_state')]
+            checkpoint_utils.restore_rank_data_state(
+                data, data_states, dist.get_rank()
             )
         elif snapshot.get('dataloader') is not None and data is not None and hasattr(data.dataloader, 'load_state_dict'):
             try:
@@ -420,7 +423,8 @@ def save_snapshot(cfg, nets: Nets, optimizers: Optimizers, data: Data, stats: lo
     }
 
     rng_states = checkpoint_utils.collect_rank_rng_states()
-    data_state = checkpoint_utils.capture_data_state(data)
+    data_states = checkpoint_utils.collect_rank_data_states(data)
+    data_state = data_states[dist.get_rank()] if data_states else checkpoint_utils.capture_data_state(data)
     checkpoint_meta = {
         'schema_version': checkpoint_utils.CHECKPOINT_SCHEMA_VERSION,
         'resume_protocol_version': checkpoint_utils.CHECKPOINT_SCHEMA_VERSION,
@@ -441,10 +445,17 @@ def save_snapshot(cfg, nets: Nets, optimizers: Optimizers, data: Data, stats: lo
         'next_attempt_id': int(getattr(stats, 'next_attempt_id', 0)),
         'ema_updates': int(getattr(stats, 'ema_updates', 0)),
         'cur_step': int(getattr(stats, 'cur_step', 0)),
+        'rng_protocol_version': (
+            (getattr(stats, 'rng_protocol_state', None) or {}).get('protocol_version')
+        ),
+        'budget_version': (
+            (getattr(stats, 'budget_state', None) or {}).get('version')
+        ),
         'delta': _delta_from_cfg(cfg),
     }
     snapshot['checkpoint_meta'] = checkpoint_meta
     snapshot['rng_states'] = rng_states
+    snapshot['data_states'] = data_states
     snapshot['data_state'] = data_state
     snapshot['progress'] = {
         'cur_step': int(getattr(stats, 'cur_step', 0)),
@@ -501,6 +512,14 @@ def load_i1_i2_branch_pair(
     if i1_resume_cfg.ckpt_path != i2_resume_cfg.ckpt_path:
         raise checkpoint_utils.ResumePolicyError(
             "I1/I2 branches must load the same source checkpoint path."
+        )
+    if i1_resume_cfg.source_checkpoint_id is None or i2_resume_cfg.source_checkpoint_id is None:
+        raise checkpoint_utils.ResumePolicyError(
+            "I1/I2 formal branch construction requires source_checkpoint_id."
+        )
+    if i1_resume_cfg.source_checkpoint_sha256 is None or i2_resume_cfg.source_checkpoint_sha256 is None:
+        raise checkpoint_utils.ResumePolicyError(
+            "I1/I2 formal branch construction requires source_checkpoint_sha256."
         )
     if i1_resume_cfg.source_checkpoint_id != i2_resume_cfg.source_checkpoint_id:
         raise checkpoint_utils.ResumePolicyError(

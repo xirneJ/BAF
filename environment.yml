@@ -37,6 +37,7 @@ dependencies:
     - git+https://github.com/universome/streaming@bf7fca61e3f0c023fb0b3b77187ef017be7f18f0
     - beartype
     - loguru
+    - psutil
     - torch_dct
     - fvcore # To print FLOPs in model summary
 

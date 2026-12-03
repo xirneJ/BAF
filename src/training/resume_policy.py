@@ -212,6 +212,31 @@ def collect_rank_rng_states() -> list[dict[str, Any]] | None:
     return [item for item in gathered if item is not None]
 
 
+def collect_rank_data_states(data: Any) -> list[dict[str, Any]]:
+    """Collect per-rank data positions, never substituting rank-0 state."""
+    state = capture_data_state(data)
+    if not (torch.distributed.is_available() and torch.distributed.is_initialized()):
+        return [state]
+    world_size = torch.distributed.get_world_size()
+    if world_size <= 1:
+        return [state]
+    gathered: list[dict[str, Any] | None] = [None] * world_size
+    torch.distributed.all_gather_object(gathered, state)
+    return [item for item in gathered if item is not None]
+
+
+def restore_rank_data_state(
+    data: Any, data_states: list[dict[str, Any]], rank: int
+) -> bool:
+    if not isinstance(data_states, list) or not data_states:
+        raise CheckpointIntegrityError("data_states must be a non-empty list.")
+    if rank < 0 or rank >= len(data_states):
+        raise ResumePolicyError(
+            f"Checkpoint has {len(data_states)} rank-local data states; rank {rank} is unavailable."
+        )
+    return restore_data_state(data, data_states[rank], required=True)
+
+
 def restore_rank_rng_state(rng_states: list[dict[str, Any]], rank: int) -> None:
     if not isinstance(rng_states, list) or not rng_states:
         raise CheckpointIntegrityError("rng_states must be a non-empty list.")
@@ -507,6 +532,7 @@ def non_adam_state_signature(snapshot: dict[str, Any]) -> dict[str, Any]:
         "grad_scaler": snapshot.get("grad_scaler"),
         "stats": snapshot.get("stats"),
         "data_state": snapshot.get("data_state"),
+        "data_states": snapshot.get("data_states"),
         "rng_states": snapshot.get("rng_states"),
         "optimizer_param_groups": optimizer.get("param_groups"),
     }
