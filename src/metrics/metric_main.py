@@ -192,7 +192,7 @@ def make_fd_metrics(num_gen: int, max_real: Optional[int]) -> dict[str, Callable
     }
 
 
-for num_gen, max_real in [(32, 32), (128, None), (256, None), (512, None), (512, 512), (2048, None), (4096, None), (5000, None), (10_000, None), (50_000, None)]:
+for num_gen, max_real in [(32, 32), (128, None), (256, None), (512, None), (512, 512), (2048, None), (4096, None), (5000, None), (10_000, None), (30_000, None), (50_000, None)]:
     _metric_dict.update(make_fd_metrics(num_gen, max_real))
 
 #----------------------------------------------------------------------------
