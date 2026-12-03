@@ -7,7 +7,8 @@ import torch
 
 from src.utils import misc, distributed as dist
 from src.data.datasets import FolderDataset
-from src.data.utils import infer_batch_info, inf_loop_dataloader
+from src.data.stateful import StatefulInfiniteDataloader
+from src.data.utils import infer_batch_info
 from src.structs import BatchInfo, EasyDict, TensorGroup
 
 #----------------------------------------------------------------------------
@@ -40,7 +41,7 @@ class Data:
 
         dataloader, dataset_train, dataset_val, dataset_eval, batch_info = init_folder_dataset_kwargs(dataset_cfg)
 
-        iterator = iter(inf_loop_dataloader(dataloader))
+        iterator = StatefulInfiniteDataloader(dataloader)
 
         return Data(
             dataset=dataset_train,

@@ -1,9 +1,11 @@
 import copy
 import hashlib
+import importlib.util
 import json
 import random
 import sys
 import types
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -18,7 +20,16 @@ except ModuleNotFoundError:
     beartype_stub.beartype = lambda function: function
     sys.modules["beartype"] = beartype_stub
 
+from torch.utils.data import DataLoader, TensorDataset
+
 from src.training import resume_policy as rp
+
+_stateful_path = Path(__file__).resolve().parents[1] / "src" / "data" / "stateful.py"
+_stateful_spec = importlib.util.spec_from_file_location("_stateful_under_test", _stateful_path)
+_stateful_module = importlib.util.module_from_spec(_stateful_spec)
+assert _stateful_spec.loader is not None
+_stateful_spec.loader.exec_module(_stateful_module)
+StatefulInfiniteDataloader = _stateful_module.StatefulInfiniteDataloader
 
 
 class _StatefulDataloader:
@@ -52,7 +63,7 @@ def _make_optimizer(model):
     optimizer = torch.optim.AdamW(
         [
             {"params": first, "lr": 1e-3, "betas": (0.9, 0.95), "eps": 1e-8, "weight_decay": 0.0},
-            {"params": second, "lr": 1e-3, "betas": (0.8, 0.99), "eps": 1e-6, "weight_decay": 0.1},
+            {"params": second, "lr": 1e-3, "betas": (0.8, 0.99), "eps": 1e-6, "weight_decay": 0.1, "amsgrad": True},
         ]
     )
     scheduler = torch.optim.lr_scheduler.StepLR(optimizer, step_size=2, gamma=0.5)
@@ -65,10 +76,12 @@ def _train_steps(model, optimizers, steps=2):
         optimizers.optimizer.zero_grad(set_to_none=True)
         loss = model(torch.ones(2, 4)).square().mean()
         loss.backward()
-        optimizers.optimizer.step()
+        if optimizers.grad_scaler is None:
+            optimizers.optimizer.step()
+        else:
+            optimizers.grad_scaler.step(optimizers.optimizer)
+            optimizers.grad_scaler.update()
         optimizers.lr_scheduler.step()
-        optimizers.grad_scaler.step(optimizers.optimizer)
-        optimizers.grad_scaler.update()
 
 
 def _make_checkpoint(tmp_path):
@@ -316,3 +329,107 @@ def test_optimizer_group_mismatch_is_rejected():
     other_optimizers.optimizer.param_groups[1]["betas"] = (0.7, 0.8)
     with pytest.raises(rp.ResumePolicyError):
         rp.validate_optimizer_signature(other_optimizers.optimizer, signature)
+
+
+def test_stateful_infinite_dataloader_restores_exact_next_batch():
+    torch.manual_seed(2024)
+    dataset = TensorDataset(torch.arange(10))
+    loader = DataLoader(dataset, batch_size=2, shuffle=True, num_workers=0)
+    source = StatefulInfiniteDataloader(loader)
+    for _ in range(3):
+        next(source)
+    source_state = source.state_dict()
+    expected_next = int(next(source)[0][0])
+
+    torch.manual_seed(999)  # deliberately different current RNG
+    restored = StatefulInfiniteDataloader(DataLoader(dataset, batch_size=2, shuffle=True, num_workers=0))
+    restored.load_state_dict(source_state)
+    assert int(next(restored)[0][0]) == expected_next
+
+    # The source state is JSON-compatible except for the Torch RNG tensor,
+    # which is serialized by torch.save in a checkpoint.
+    assert source_state["position"] == 3
+    assert source_state["epoch"] == 0
+    assert isinstance(source_state["epoch_start_rng_state"], torch.Tensor)
+
+
+def test_capture_and_restore_data_state_uses_stateful_iterator():
+    data = SimpleNamespace(iterator=StatefulInfiniteDataloader(
+        DataLoader(TensorDataset(torch.arange(6)), batch_size=2, shuffle=False)
+    ))
+    next(data.iterator)
+    next(data.iterator)
+    state = rp.capture_data_state(data)
+    assert state["supported"] is True
+    assert state["source"] == "iterator"
+    assert state["state"]["position"] == 2
+
+    restored_data = SimpleNamespace(iterator=StatefulInfiniteDataloader(
+        DataLoader(TensorDataset(torch.arange(6)), batch_size=2, shuffle=False)
+    ))
+    rp.restore_data_state(restored_data, state, required=True)
+    assert restored_data.iterator.state_dict()["position"] == 2
+
+
+def test_rank_local_rng_states_are_not_swapped():
+    torch.manual_seed(101)
+    random.seed(101)
+    np.random.seed(101)
+    rank0_state = rp.capture_rng_state()
+    rank0_expected = (float(torch.rand(1)), random.random(), float(np.random.rand()))
+
+    torch.manual_seed(202)
+    random.seed(202)
+    np.random.seed(202)
+    rank1_state = rp.capture_rng_state()
+    rank1_expected = (float(torch.rand(1)), random.random(), float(np.random.rand()))
+
+    rp.restore_rank_rng_state([rank0_state, rank1_state], 0)
+    rank0_actual = (float(torch.rand(1)), random.random(), float(np.random.rand()))
+    assert rank0_actual == pytest.approx(rank0_expected)
+
+    rp.restore_rank_rng_state([rank0_state, rank1_state], 1)
+    rank1_actual = (float(torch.rand(1)), random.random(), float(np.random.rand()))
+    assert rank1_actual == pytest.approx(rank1_expected)
+    assert rank0_actual != pytest.approx(rank1_actual)
+
+    with pytest.raises(rp.ResumePolicyError):
+        rp.restore_rank_rng_state([rank0_state, rank1_state], 2)
+
+
+def test_i1_and_i2_first_step_have_expected_optimizer_history(tmp_path):
+    checkpoint_path, source_model, source_ema, source_optimizers, source_data, snapshot = _make_checkpoint(tmp_path)
+    source_state = copy.deepcopy(snapshot["optimizer"])
+    source_steps = [
+        int(source_state["state"][index]["step"].item())
+        for index in range(len(source_state["param_groups"][0]["params"]))
+    ]
+
+    i1_model, i1_ema = _make_model()
+    i1_optimizers = _make_optimizer(i1_model)
+    rp.load_optimizer_state(i1_optimizers.optimizer, source_state, policy="reset_adam")
+    i1_model.load_state_dict(snapshot["net"])
+    i1_model.zero_grad(set_to_none=True)
+    i1_model(torch.ones(2, 4)).square().mean().backward()
+    i1_optimizers.optimizer.step()
+
+    i2_model, i2_ema = _make_model()
+    i2_optimizers = _make_optimizer(i2_model)
+    rp.load_optimizer_state(i2_optimizers.optimizer, source_state, policy="restore")
+    i2_model.load_state_dict(snapshot["net"])
+    i2_model.zero_grad(set_to_none=True)
+    i2_model(torch.ones(2, 4)).square().mean().backward()
+    i2_optimizers.optimizer.step()
+
+    for parameter in i1_model.parameters():
+        assert int(i1_optimizers.optimizer.state[parameter]["step"].item()) == 1
+    for parameter in i2_model.parameters():
+        assert int(i2_optimizers.optimizer.state[parameter]["step"].item()) == 3
+    assert source_steps
+    assert rp.optimizer_signature(i1_optimizers.optimizer) == rp.optimizer_signature(
+        i2_optimizers.optimizer
+    )
+    assert any(
+        "max_exp_avg_sq" in i2_optimizers.optimizer.state[parameter]
+        for parameter in i2_model[1].parameters()
+    )
