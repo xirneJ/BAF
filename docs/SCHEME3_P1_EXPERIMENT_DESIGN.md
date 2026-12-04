@@ -40,6 +40,9 @@ BGC I1/I2：Adam reset/restore 训练路径
 保持原版 AlphaFlow 代码，不做修改。
 ```
 
+数据与采样层已恢复为原版 DataLoader。  
+代价是 `data_policy=restore` 的严格数据位置恢复不再保证。
+
 新增代码只位于：
 
 ```text

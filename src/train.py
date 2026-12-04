@@ -61,7 +61,7 @@ def train(cfg: DictConfig):
     _start_time = time.time()
     dist.init_random_state_and_cuda(seed, cfg.training.cudnn_benchmark, allow_tf32=cfg.training.allow_tf32)
 
-    data: Data = Data.init_from_cfg(cfg.dataset, seed=seed)
+    data: Data = Data.init_from_cfg(cfg.dataset)
     logging_utils.print_training_options(cfg, data, resumed_snapshot=resume_cfg.ckpt_path)
 
     # TODO: split the initializion into multiple simpler functions.

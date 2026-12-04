@@ -12,6 +12,22 @@
 均保持原版 AlphaFlow 代码，不做修改。
 ```
 
+数据与采样层已恢复：
+
+```text
+src/data/__init__.py
+  原版 DataLoader
+  inf_loop_dataloader
+  不再使用 deterministic sampler / StatefulInfiniteDataloader
+```
+
+代价：
+
+```text
+data_policy=restore 的严格数据位置恢复不再保证
+这是为保证数据层与原版一致而接受的取舍
+```
+
 当前新增代码只位于：
 
 ```text

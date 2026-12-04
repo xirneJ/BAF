@@ -2,6 +2,10 @@
 
 状态：本地 CPU 测试和 Linux/GPU 验证已完成；未启动正式 P1/P2/P3。
 
+> 数据层更新：`src/data/__init__.py` 已恢复原版 DataLoader。
+> `data_policy=restore` 的严格数据位置恢复不再保证；
+> deterministic sampler / StatefulInfiniteDataloader 仍保留为未使用的工程模块。
+
 ## 1. 修复目标
 
 ```text
@@ -316,7 +320,7 @@ optimizer 按 fresh init 处理
 | optimizer | snapshot['optimizer'] | whole_state | 通过 |
 | 五流 RNG | aggregate per-rank | load_state_dict | 通过 |
 | legacy global RNG | rng_states per-rank | rng_policy=restore | 即时恢复通过，端到端 CUDA 状态未通过 |
-| data position | data_states per-rank | data_policy=restore | 通过 |
+| data position | data_states per-rank | data_policy=restore | 历史验证基于旧 deterministic 数据层；当前原版 DataLoader 不再支持严格 data position 恢复 |
 | attempt | stats.attempts | TrainingStats | 通过 |
 | successful_updates | stats.successful_updates | TrainingStats | 通过 |
 | budget/EMA 计数 | budget_state/ema_updates | TrainingStats | 通过 |
@@ -342,6 +346,16 @@ data 对象存在
 data_states 非空
 rank 索引存在
 ```
+
+当前数据层已恢复原版 DataLoader：
+
+```text
+data.dataloader 没有 state_dict
+data.iterator 是 inf_loop_dataloader
+因此 data_policy=restore 会显式失败/不保证严格位置恢复
+```
+
+本轮为保持“除第五层外与原版一致”接受该取舍。
 
 `rng_policy=restore` 条件：
 
