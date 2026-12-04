@@ -132,9 +132,9 @@ def evaluate(cfg: DictConfig):
             if cfg.get('fid_guard') is not None and cfg.fid_guard.get('enabled', False):
                 from src.experiment.fid_evaluation import record_fid_result
 
-                checkpoint_path = snapshot_path or (
-                    cfg.ckpt.get('path') if cfg.get('ckpt') is not None else None
-                )
+                checkpoint_path = snapshot_path
+                if checkpoint_path is None and cfg.get('ckpt') is not None:
+                    checkpoint_path = cfg.ckpt.get('snapshot_path') or cfg.ckpt.get('path')
                 assert checkpoint_path is not None, 'fid_guard requires a checkpoint path.'
                 record_fid_result(
                     cfg,
