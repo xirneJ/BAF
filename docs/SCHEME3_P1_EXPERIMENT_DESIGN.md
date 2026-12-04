@@ -80,7 +80,7 @@ finetune-init 额外提供 net
 状态：
 
 ```text
-[用户正式确认] finetune-init 作为共同初始化冻结候选
+[用户正式确认] finetune-init 作为共同初始化
 [已通过 Linux/GPU 工程验证] whole_state=false + allow_missing_extra_state_on_start=true 加载 net/ema
 [已通过 Linux/GPU 工程验证] optimizer 按 fresh initialization 处理
 [待实现] 八配置从该 checkpoint 独立初始化的运行时验证
@@ -236,18 +236,42 @@ Dev 5000
 Final canonical 不阻塞 P1
 ```
 
-评价生成配置存在待确认冲突：
+评价生成配置按 R3 冻结：
 
 ```text
-方案三设计记录：sigma_noise=0
-此前官方基线命令：sampling.sigma_noise=1
-源码 recflow 默认：sigma_noise=2.0
+sampling=recflow
+num_steps=1
+eps=0.0
+sigma_noise=1.0
+time_shifting=1.0
+CFG scale=1.0
 ```
 
+sigma_noise=1.0 来源：
+
 ```text
-[待用户确认] 正式 Dev 评价使用哪个 sigma_noise
+官方 AlphaFlow README
+官方评价命令
+infra/experiments/experiments-alphaflow.yaml
+  sampling.sigma_noise: 1.0
+```
+
+recflow YAML 默认：
+
+```text
+configs/sampling/recflow.yaml
+  sigma_noise: 2.0
+```
+
+该默认值不能覆盖官方显式命令中的 1.0。
+
+状态：
+
+```text
+[用户正式确认] sigma_noise=1.0
 [已确认] time_shifting=1.0
-[已确认] cfg.scale=1.0（当前配置不改变输出）
+[已确认] cfg.scale=1.0
+[已确认] eps=0.0
 ```
 
 ## 9. 状态标记
@@ -261,11 +285,10 @@ Final canonical 不阻塞 P1
 [已确认] rho=0.1 仅属于方案三
 [已确认] δ 不进入方案三 P1
 [已通过工程验证] finetune-init raw init
-[正式冻结候选] finetune-init 作为共同初始化
-[待用户确认] 是否将冻结候选转为正式冻结
+[用户正式确认] finetune-init 作为共同初始化
+[已冻结] sigma_noise=1.0
 [待实测] batch_gpu/world_size/num_accum_rounds
-[待用户确认] sigma_noise
 [待源码实现确认] 八配置与 seed 映射
 ```
 
-`N_main`、`N_total`、`B_global` 和不采用 BGC 预算结构已由用户正式确认，不再列为待确认。
+`N_main`、`N_total`、`B_global`、sigma_noise=1.0 和不采用 BGC 预算结构已由用户正式确认，不再列为待确认。

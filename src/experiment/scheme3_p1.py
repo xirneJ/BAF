@@ -1,11 +1,10 @@
 """Scheme-3 P1 configuration registry.
 
-This module only registers the eight design configurations and their
-initialisation seeds.  It deliberately does not implement the compensation
-network, T1/T2 objectives, evaluation, or training entry point; those remain
-separate implementation work.
+This module registers the eight design configurations and their
+initialisation seeds.  The CPU primitives live in ``src.experiment.scheme3``;
+the AlphaFlow training-loop integration is still separate work.
 
-Definitions are taken from the scheme-3 research plan:
+Definitions are taken from the scheme-3 R3 research plan:
     I in {I1, I4}
     T in {T1-g-b, T2-J2-A}
     A in {V1-a, V1-b}
@@ -78,7 +77,7 @@ class Scheme3P1Config:
     n_total: int = N_TOTAL
     global_batch: int = GLOBAL_BATCH
     shared_init_checkpoint: str = SHARED_INIT_CHECKPOINT
-    status: ConfigStatus = ConfigStatus.DESIGN_CANDIDATE
+    status: ConfigStatus = ConfigStatus.FROZEN
     pending_parameters: tuple[str, ...] = field(default_factory=lambda: PENDING_PARAMETERS)
 
     def __post_init__(self) -> None:

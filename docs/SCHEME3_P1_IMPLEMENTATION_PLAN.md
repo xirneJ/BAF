@@ -1,33 +1,100 @@
 # 方案三 P1 实现依赖与验收计划
 
-状态：**仅设计计划；本轮不实现算法代码，也不授权训练。**
+状态：**核心 CPU 组件已实现；训练入口集成与 GPU 验证未完成。**
+本轮不启动训练，不宣称完整训练入口已实现。
+
+## 0. 当前实现状态（本轮更新）
+
+已实现并通过 CPU 测试：
+
+```text
+src/experiment/scheme3/inputs.py
+  I1
+  I4-G
+
+src/experiment/scheme3/countsketch.py
+  per-layer K=min(8,d_l)
+  cs-sha256-v1
+  encode/decode
+  mapping hash
+
+src/experiment/scheme3/compensation.py
+  V1-a
+  V1-b
+  rho=0.1 fixed norm
+  isolated init seed
+
+src/experiment/scheme3/t1.py
+  functional Adam direction
+  T1-g-b H-rel loss
+
+src/experiment/scheme3/t2.py
+  T2 EMA beta=0.999
+  J2-A loss
+
+src/experiment/scheme3/metadata.py
+  config_id/init_seed/init checkpoint hash/state hash/CountSketch hash
+
+src/experiment/scheme3/entry.py
+  八配置 run-plan 构建
+src/training/scheme3_trainer.py
+  梯度合成 / fixed-norm / optimizer step
+src/training/scheme3_loop.py
+  通用 step loop / budget / skip / T2 EMA
+scripts/scheme3/run_p1.py
+  八配置 plan dry-run 入口
+
+tests/test_scheme3_components.py
+tests/test_scheme3_trainer.py
+tests/test_scheme3_loop.py
+```
+
+仍未实现：
+
+```text
+AlphaFlow 训练循环接线
+实际八配置训练启动
+真实 checkpoint 保存/恢复接入
+GPU smoke
+```
 
 ## 1. 已实现部分
 
 ```text
 src/experiment/scheme3_p1.py
-  八配置注册表
-  init_seed 绑定
-  N_main=5000
-  N_total=40000
-  global_batch=256
-  T1/T2 共享 seed 校验
+src/experiment/scheme3/inputs.py
+src/experiment/scheme3/countsketch.py
+src/experiment/scheme3/compensation.py
+src/experiment/scheme3/t1.py
+src/experiment/scheme3/t2.py
+src/experiment/scheme3/metadata.py
+src/experiment/scheme3/entry.py
 
 tests/test_scheme3_p1.py
-  4 个 CPU 测试
+tests/test_scheme3_components.py
 ```
 
-已确认但未实现：
+已实现：
 
 ```text
-I4
-T1-g-b
-T2-J2-A
-V1-a
-V1-b CountSketch
-rho=0.1
-方案三训练入口
-方案三 checkpoint metadata
+八配置注册表
+I1 / I4-G 输入
+V1-a / V1-b
+per-layer CountSketch K=min(8,d_l)
+rho=0.1 fixed norm
+T1 functional Adam + H-rel
+T2 EMA beta=0.999 + J2-A loss
+checkpoint metadata/hash
+八配置 run-plan
+```
+
+仍未实现：
+
+```text
+AlphaFlow 真实训练循环接线
+真实 checkpoint 保存/恢复接入
+GPU smoke
+正式训练
 ```
 
 ## 2. 依赖关系

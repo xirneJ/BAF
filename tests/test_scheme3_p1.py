@@ -36,7 +36,7 @@ def test_scheme3_p1_seed_mapping_and_t_sharing():
 
 def test_scheme3_p1_status_and_pending_parameters_are_explicit():
     for config in p1.list_configs():
-        assert config.status == p1.ConfigStatus.DESIGN_CANDIDATE
+        assert config.status == p1.ConfigStatus.FROZEN
         assert config.n_main == 5000
         assert config.n_total == 40000
         assert config.global_batch == 256

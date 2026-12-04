@@ -8,7 +8,7 @@
 
 ```text
 alphaflow-B-2-finetune-init.pt
-（用户确认为共同初始化冻结候选）
+（用户正式确认为共同初始化）
 ```
 
 固定：
@@ -71,7 +71,7 @@ init_seed 不控制生成模型、不控制数据采样 RNG
 | δ | BGC {0.05,0.1,0.2,0.5} | BGC 计划/矩阵 | 不属于方案三 P1 |
 | P1 seed | 0 | 方案三计划 | 文档记录；源码实现待确认 |
 | init_seed | 1001-1004 | 方案三计划 §2.4.3 | 文档记录；源码实现待确认 |
-| sigma_noise | 文档候选 0；旧基线命令 1；recflow 默认 2.0 | 方案三文档/`configs/sampling/recflow.yaml` | 冲突，待用户确认 |
+| sigma_noise | 1.0（正式评价协议） | 用户正式确认；官方 NFE=1 协议 | 已冻结 |
 | time_shifting | 1.0 | `configs/sampling/recflow.yaml` | 源码已确认 |
 | cfg.scale | 1.0 | `configs/sampling/recflow.yaml` | 源码已确认 |
 | batch_size | 256（最终目标；需由 batch_gpu×world_size×accum 实现） | `infra/experiments/experiments-alphaflow.yaml` | 用户正式确认目标；具体实现待实测 |
@@ -128,27 +128,42 @@ src/experiment/scheme3_p1.py
   T1/T2 共享 init_seed 的显式校验
 ```
 
-该模块只做：
+该注册表只做：
 
 ```text
 配置 ID / I / T / A
 init_seed
 training_seed=0
 rho=0.1
-status=design_candidate
+N_main=5000
+N_total=40000
+global_batch=256
+status=frozen（设计冻结；算法未实现）
 pending parameters
 ```
 
-不实现：
+已新增 CPU 组件：
 
 ```text
-补偿网络
-T1/T2 目标
-训练入口
-评价
+src/experiment/scheme3/inputs.py        I1 / I4-G
+src/experiment/scheme3/countsketch.py   cs-sha256-v1
+src/experiment/scheme3/compensation.py  V1-a / V1-b / rho=0.1
+src/experiment/scheme3/t1.py            functional Adam + H-rel
+src/experiment/scheme3/t2.py            T2 EMA beta=0.999 + J2-A loss
+src/experiment/scheme3/metadata.py      checkpoint metadata/hash
+src/experiment/scheme3/entry.py         八配置 run-plan
 ```
 
-仓库当前实现的是：
+仍未实现：
+
+```text
+AlphaFlow 真实训练循环接线
+真实 checkpoint 保存/恢复接入
+GPU smoke
+正式 P1 训练
+```
+
+仓库当前还保留：
 
 ```text
 BGC 53 配置矩阵
@@ -156,17 +171,7 @@ BGC 53 配置矩阵
   C0 / U / I0 / I1 / I2 是 BGC 训练路径
 ```
 
-仓库中**未找到**：
-
-```text
-方案三 I1/I4 输入定义
-T1-g-b / T2-J2-A
-V1-a / V1-b
-rho=0.1 的补偿网络实现
-方案三八配置矩阵实现
-1001-1004 init_seed 使用位置
-方案三 checkpoint metadata
-```
+方案三组件与 BGC I1/I2 路径分离。
 
 ### checkpoint metadata 源码事实
 
@@ -254,11 +259,20 @@ eval seed=0
 frame seed=1
 ```
 
-待确认：
+评价协议已冻结：
 
 ```text
-sigma_noise: 0 / 1
+sampling=recflow
+num_steps=1
+eps=0.0
+sigma_noise=1.0
+time_shifting=1.0
+cfg.scale=1.0
+NFE=1
 ```
+
+来源：官方 AlphaFlow NFE=1 评价协议。  
+recflow 默认 sigma_noise=2.0 不覆盖官方显式值 1.0。
 
 不得使用 Final 进行 P1 选择。
 
