@@ -39,6 +39,8 @@ def extract_fid_value(result_dict: Mapping[str, Any], metric_name: str) -> tuple
                 break
     if metric is None:
         raise ValueError(f"Cannot find FID metric {metric_name!r} in results.")
+    if not isinstance(metric, Mapping) and hasattr(metric, "items"):
+        metric = dict(metric.items())
     if isinstance(metric, Mapping):
         for key in ("fid", "value", "mean_fid"):
             if key in metric:
