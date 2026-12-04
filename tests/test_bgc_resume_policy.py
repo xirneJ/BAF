@@ -482,3 +482,19 @@ def test_i1_and_i2_first_step_have_expected_optimizer_history(tmp_path):
         "max_exp_avg_sq" in i2_optimizers.optimizer.state[parameter]
         for parameter in i2_model[1].parameters()
     )
+
+
+def test_restore_loaded_rank_rng_state_after_post_load_consumers(monkeypatch):
+    from src.training import network_utils
+
+    expected = rp.capture_rng_state()
+    network_utils._LAST_LOADED_RNG_STATES = [expected]
+    # Simulate post-load initialization consuming the global RNG.
+    random.random()
+    np.random.rand()
+    torch.rand(3)
+    network_utils.restore_loaded_rank_rng_state()
+    restored = rp.capture_rng_state()
+    assert restored["python"] == expected["python"]
+    assert np.array_equal(restored["numpy"][1], expected["numpy"][1])
+    assert torch.equal(restored["torch_cpu"], expected["torch_cpu"])

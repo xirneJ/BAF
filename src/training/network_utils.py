@@ -25,6 +25,22 @@ from src.structs import Nets, Optimizers, ResumeConfig, SnapshotConfig, DTYPE_ST
 from src.data import Data
 from src.training import resume_policy as checkpoint_utils
 
+# The RNG state of the last resumed checkpoint.  Some post-load initialization
+# consumes the legacy global RNG; restore it again after those calls and before
+# the training loop when rng_policy=restore.
+_LAST_LOADED_RNG_STATES: list[dict] | None = None
+
+
+def restore_loaded_rank_rng_state() -> None:
+    """Restore the legacy rank RNG from the most recently loaded checkpoint."""
+    if _LAST_LOADED_RNG_STATES is None:
+        raise checkpoint_utils.CheckpointIntegrityError(
+            "No loaded checkpoint RNG state is available."
+        )
+    checkpoint_utils.restore_rank_rng_state(
+        _LAST_LOADED_RNG_STATES, dist.get_rank()
+    )
+
 #----------------------------------------------------------------------------
 # Network/optimizer/etc initialization functions.
 
@@ -344,6 +360,8 @@ def load_states(cfg, nets: Nets, optimizers: Optimizers, resume_cfg: ResumeConfi
                     "rng_policy='restore' requires rng_states in the checkpoint."
                 )
             checkpoint_utils.restore_rank_rng_state(rng_states, dist.get_rank())
+            global _LAST_LOADED_RNG_STATES
+            _LAST_LOADED_RNG_STATES = rng_states
         elif resume_cfg.progress_policy == "restore":
             # Progress is restored through TrainingStats during init_modules.
             pass

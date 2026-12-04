@@ -143,6 +143,12 @@ def train(cfg: DictConfig):
     if cfg.model.is_lgm and cfg.model.is_diffusion:
         init_ldm_autoencoder_stats(nets, data, cfg, device, stats)
 
+    # Post-load initialization can consume the legacy global RNG (e.g. real
+    # sample decoding/visualization).  Restore it again before the training
+    # loop so a strict resume matches the uninterrupted run.
+    if resume_cfg.ckpt_path is not None and resume_cfg.rng_policy == "restore":
+        network_utils.restore_loaded_rank_rng_state()
+
     # Train.
     dist.loginfo0(f'Training for {cfg.training.max_steps} iterations...', end='\n')
     tick_stats = logging_utils.TickStats.init_from_training_stats(stats)

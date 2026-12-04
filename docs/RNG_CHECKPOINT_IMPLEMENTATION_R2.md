@@ -375,15 +375,34 @@ rank state 完整
 
 ```text
 1. legacy global CUDA RNG 端到端严格连续
-   原因：load 后到第一次 update 之间的后置初始化消费 CUDA RNG
-   最小修复：在 log_real_samples / init_ldm_autoencoder_stats 之后
-             再次恢复 legacy rank RNG，然后进入训练循环
-   或：后置初始化使用独立 generator
+   已实现后置初始化后的二次恢复：
+     network_utils.restore_loaded_rank_rng_state()
+   调用位置：train.py 中 log_real_samples / init_ldm_autoencoder_stats 之后
+   本地 CPU 测试通过
+   尚未在 GPU 上重新执行 strict-resume 对比
 2. skip 后恢复连续性
 3. data loader worker RNG 捕获
 4. 不同显式 CUDA device 字符串（cuda:0/cuda:1）的 per-rank 设备恢复
 5. 官方 alphaflow-B-2.pt 的 Dev FID 尚未运行
 6. P1 初始化、δ、预算、batch/GPU/world_size 尚未冻结
+```
+
+实现说明：
+
+```text
+src/training/network_utils.py
+  _LAST_LOADED_RNG_STATES
+  restore_loaded_rank_rng_state()
+
+src/train.py
+  在后置初始化之后、训练循环之前再次恢复 legacy rank RNG
+```
+
+当前状态：
+
+```text
+[本地 CPU 测试已通过] 新增后置恢复测试
+[尚未验证] GPU 端到端 strict resume 对比
 ```
 
 ## 9. 验证脚本
