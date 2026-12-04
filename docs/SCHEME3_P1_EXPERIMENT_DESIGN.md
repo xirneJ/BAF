@@ -31,6 +31,26 @@ BGC I1/I2：Adam reset/restore 训练路径
 
 两者不是同一概念，不能混用。
 
+## 1.1 当前代码修改边界
+
+```text
+除第五层“目标函数与优化器层”外，
+数据与采样、特征提取骨干、输出头与重参数化、
+前向重构与物理动力、评估与生成管线
+保持原版 AlphaFlow 代码，不做修改。
+```
+
+新增代码只位于：
+
+```text
+src/experiment/scheme3/
+src/training/scheme3_trainer.py
+src/training/scheme3_loop.py
+scripts/scheme3/
+```
+
+真实 AlphaFlow 训练回路接线仍未完成。
+
 ```text
 方案三固定 ρ = 0.1
 δ = {0.05,0.1,0.2,0.5} 属于 BGC 矩阵

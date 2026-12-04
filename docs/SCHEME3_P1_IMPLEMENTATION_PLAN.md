@@ -3,6 +3,39 @@
 状态：**核心 CPU 组件已实现；训练入口集成与 GPU 验证未完成。**
 本轮不启动训练，不宣称完整训练入口已实现。
 
+## 修改边界
+
+```text
+除“目标函数与优化器层”外，
+数据与采样、特征提取骨干、输出头与重参数化、
+前向重构与物理动力、评估与生成管线
+均保持原版 AlphaFlow 代码，不做修改。
+```
+
+当前新增代码只位于：
+
+```text
+src/experiment/scheme3/
+src/training/scheme3_trainer.py
+src/training/scheme3_loop.py
+scripts/scheme3/
+```
+
+未修改：
+
+```text
+src/data/
+src/training/dit.py
+src/training/networks.py
+src/training/diffusers_ae.py
+src/training/loss.py
+src/inference.py
+scripts/generate.py
+scripts/evaluate.py
+```
+
+真实 AlphaFlow 训练回路接线仍未完成。
+
 ## 0. 当前实现状态（本轮更新）
 
 已实现并通过 CPU 测试：
