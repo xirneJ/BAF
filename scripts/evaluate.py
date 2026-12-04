@@ -91,16 +91,6 @@ def evaluate(cfg: DictConfig):
     else:
             gen_path = snapshot_path
 
-    reference_stats_path = None
-    if cfg.get('fid_guard') is not None and cfg.fid_guard.get('enabled', False):
-        from src.experiment.fid_evaluation import build_guard_from_config
-        from src.experiment.fid_protocol import FIDSplit
-
-        guard = build_guard_from_config(cfg)
-        split = FIDSplit(str(cfg.fid_guard.split))
-        reference_stats_path = guard._reference_for(split).path
-        dist.loginfo0(f'Using precomputed {split.value} FID reference: {reference_stats_path}')
-
     # Calculate each metric.
     results = {}
     for metric in cfg.metrics:
@@ -120,32 +110,10 @@ def evaluate(cfg: DictConfig):
             dataset_stats_dir=cfg.env.dataset_stats_dir,
             detector_batch_gpu=cfg.detector_batch_gpu,
             save_partial_stats_freq=cfg.save_partial_stats_freq,
-            reference_stats=(
-                reference_stats_path
-                if reference_stats_path is not None and metric.startswith('fid')
-                else None
-            ),
         )
         results[metric] = result_dict
         if dist.is_main_process():
             metric_main.report_metric(result_dict, run_dir=None, snapshot_path=snapshot_path, save_result=False)
-            if cfg.get('fid_guard') is not None and cfg.fid_guard.get('enabled', False):
-                from src.experiment.fid_evaluation import record_fid_result
-
-                checkpoint_path = snapshot_path
-                if checkpoint_path is None and cfg.get('ckpt') is not None:
-                    checkpoint_path = cfg.ckpt.get('snapshot_path') or cfg.ckpt.get('path')
-                assert checkpoint_path is not None, 'fid_guard requires a checkpoint path.'
-                record_fid_result(
-                    cfg,
-                    results=results,
-                    metric_name=metric,
-                    checkpoint_path=checkpoint_path,
-                    checkpoint_id=(
-                        cfg.fid_guard.get('checkpoint_id')
-                        or os.path.basename(checkpoint_path)
-                    ),
-                )
         if cfg.verbose:
             dist.print0()
 

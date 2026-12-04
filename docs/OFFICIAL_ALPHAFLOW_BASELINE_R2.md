@@ -1,5 +1,9 @@
 # Official α-Flow 基线核查（R2）
 
+> 当前状态更新：评估与生成层已恢复为原版 `scripts/evaluate.py` / metrics。
+> `fid_guard` 相关代码仍保留，但不在 active evaluation 路径。
+> 本文件中的 FID guard 命令属于旧工程记录，不能直接用于当前原版评估层。
+
 状态：只读核查和命令准备。本轮未访问训练服务器，未启动训练，未占用 GPU。
 
 ## 1. 结论

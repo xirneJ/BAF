@@ -5,6 +5,10 @@
 > 数据层更新：`src/data/__init__.py` 已恢复原版 DataLoader。
 > `data_policy=restore` 的严格数据位置恢复不再保证；
 > deterministic sampler / StatefulInfiniteDataloader 仍保留为未使用的工程模块。
+>
+> 评估层更新：`scripts/evaluate.py`、`configs/evaluate.yaml`、
+> `src/metrics/metric_main.py`、`src/metrics/metrics.py` 已恢复原版；
+> FID guard 不在 active evaluation 路径。
 
 ## 1. 修复目标
 

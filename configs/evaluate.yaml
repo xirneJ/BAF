@@ -11,25 +11,6 @@ verbose: true
 metrics: [fid50k_full,dinofid50k_full,fcd50k_full] # Quality metrics
 save_path: ~
 
-# Optional P0-C FID Dev/Final isolation guard. Disabled by default; when enabled,
-# reference stats paths must point to precomputed files and Final may be evaluated
-# only once per config/checkpoint/NFE.
-fid_guard:
-  enabled: false
-  split: dev
-  config_id: ~
-  checkpoint_id: ~
-  checkpoint_sha256: ~
-  nfe: 1
-  eval_seed: 0
-  frame_seed: 1
-  detector_id: inception
-  preprocess_id: rearrange_videos_v1
-  dev_reference: ~
-  final_reference: ~
-  manifest_path: ~
-  code_version: ~
-
 has_raw_captions: false # Whether the gen dataset has raw captions.
 
 # Inference options

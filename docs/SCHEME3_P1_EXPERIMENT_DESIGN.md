@@ -41,7 +41,8 @@ BGC I1/I2：Adam reset/restore 训练路径
 ```
 
 数据与采样层已恢复为原版 DataLoader。  
-代价是 `data_policy=restore` 的严格数据位置恢复不再保证。
+评估与生成层已恢复为原版 evaluate/metrics。  
+代价是 `data_policy=restore` 的严格数据位置恢复不再保证，FID guard 不在 active 路径。
 
 新增代码只位于：
 

@@ -21,11 +21,21 @@ src/data/__init__.py
   不再使用 deterministic sampler / StatefulInfiniteDataloader
 ```
 
+评估与生成层已恢复：
+
+```text
+scripts/evaluate.py
+configs/evaluate.yaml
+src/metrics/metric_main.py
+src/metrics/metrics.py
+恢复为原版
+```
+
 代价：
 
 ```text
 data_policy=restore 的严格数据位置恢复不再保证
-这是为保证数据层与原版一致而接受的取舍
+FID guard / precomputed reference 不在 active evaluation 路径
 ```
 
 当前新增代码只位于：

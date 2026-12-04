@@ -72,7 +72,6 @@ def compute_metric(
     latents_std: float | None = None, # For noised reconstruction metrics.
     audio_sample_rate: int | None = None, # For audio-based metrics, we need to pass the sample rate.
     metric_name_suffix: str | None = None, # suffix for metric name
-    reference_stats: str | None = None, # Precomputed formal Dev/Final FID reference pkl.
 ):
     assert is_valid_metric(metric), f'Invalid metric: {metric}'
     assert dataset_stats_dir is not None, f'dataset_stats_dir must be specified, but got: {dataset_stats_dir}'
@@ -94,7 +93,6 @@ def compute_metric(
         use_gen_data                = gen_dataset is not None,
         latents_std                 = latents_std,
         audio_sample_rate           = audio_sample_rate,
-        reference_stats             = reference_stats,
     )
 
     # Calculate.
@@ -194,7 +192,7 @@ def make_fd_metrics(num_gen: int, max_real: Optional[int]) -> dict[str, Callable
     }
 
 
-for num_gen, max_real in [(32, 32), (128, None), (256, None), (512, None), (512, 512), (2048, None), (4096, None), (5000, None), (10_000, None), (30_000, None), (50_000, None)]:
+for num_gen, max_real in [(32, 32), (128, None), (256, None), (512, None), (512, 512), (2048, None), (4096, None), (5000, None), (10_000, None), (50_000, None)]:
     _metric_dict.update(make_fd_metrics(num_gen, max_real))
 
 #----------------------------------------------------------------------------

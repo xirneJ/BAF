@@ -1,7 +1,6 @@
 import numpy as np
 from src.metrics import metric_utils, detectors
 from src.structs import EasyDict
-from src.utils.feature_stats import FeatureStats
 
 #----------------------------------------------------------------------------
 # Frechet Inception Distance (FID) from the paper
@@ -42,21 +41,7 @@ def compute_frechet_distances(real_stats_all: list[metric_utils.FeatureStats], g
 
 
 def compute_fid(opts, max_real: int, num_gen: int, detector_type: str='inception') -> dict[int, float]:
-    reference_stats_path = getattr(opts, 'reference_stats', None)
-    if reference_stats_path is not None:
-        if detector_type != 'inception':
-            raise ValueError(
-                "Precomputed reference_stats currently supports only the inception detector."
-            )
-        reference_stats = FeatureStats.load(reference_stats_path)
-        mean_real, cov_real = reference_stats.get_mean_cov()
-        w_res = int(opts.dataset.resolution[2])
-        h_res = int(opts.dataset.resolution[1])
-        resolution_keys = [f'1x{min(h_res, w_res)}x{min(h_res, w_res)}']
-        real_stats_all = [(mean_real, cov_real)]
-        detector = detectors.construct_inception_detector(opts.device, opts.verbose)
-    else:
-        real_stats_all, resolution_keys, detector = prepare_image_fd_stats_and_detector(opts, max_real, detector_type=detector_type)
+    real_stats_all, resolution_keys, detector = prepare_image_fd_stats_and_detector(opts, max_real, detector_type=detector_type)
 
     if opts.use_gen_data:
         gen_opts = metric_utils.rewrite_opts_for_use_gen_data(opts)
