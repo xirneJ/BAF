@@ -180,10 +180,58 @@ Dev reference 差异对 FID 的实际影响约为 0.002
 但不能据此把新旧 reference 互换或混合使用
 ```
 
-## 9. 建议
+## 9. 差异图片的 canonical 核查
 
-1. 新服务器正式运行固定使用新服务器生成的 Dev/Final reference；
-2. 旧服务器历史结果固定使用旧 reference；
-3. 不跨服务器混用 reference；
-4. Final 正式评估前确认 `ilsvrc2012_val_00019877.jpeg` 的 canonical 版本；
-5. 不因为本次审查修改此前冻结的 reference 定义；若决定统一 Final 数据，必须作为新的预注册数据决定。
+差异文件：
+
+```text
+ILSVRC2012_val_00019877.JPEG
+```
+
+旧服务器：
+
+```text
+path: /mnt/win/data/imagenet/val/ILSVRC2012_val_00019877.JPEG
+sha256: ac2d4ba96d9b7c5b9f28a5c116479e8288425ad240f02d8b2439a56102ab8c86
+size: 244013 bytes
+decode: RGB, 614x461
+metadata: JFIF, EXIF, XMP, Photoshop
+```
+
+新服务器：
+
+```text
+path: data/imagenet_val/imagenet_val/n13133613/ILSVRC2012_val_00019877.JPEG
+sha256: 75413aece0dc58bcd9d4b89f664ab04cee3ade28317d81aeace455029e0000ba
+size: 507596 bytes
+decode: CMYK, 614x461
+metadata: JFIF, Adobe, Photoshop, EXIF, XMP
+```
+
+来源：
+
+```text
+旧：/mnt/win/data/imagenet/val 本地副本，来源归档未记录 SHA/来源列表
+新：ModelScope 数据集 tany0699/imagenet_val 下载的 imagenet_val.zip
+    （文件 6670622155 bytes，val.csv 提供类别映射）
+```
+
+证据判断：
+
+```text
+旧文件是 RGB，且带 Photoshop/EXIF/XMP，不能证明是原始 ImageNet 归档字节。
+新文件是 CMYK，带 Adobe marker，保留原始 CMYK 颜色空间；
+旧文件更可能是经过 RGB 转换/再编码的派生文件。
+```
+
+但仅凭文件元数据不能完成权威 canonical 判定。  
+在没有官方 ILSVRC2012 val 归档或可信 checksum 前，建议：
+
+```text
+1. 不替换当前新服务器 Final reference；
+2. 将新服务器 ModelScope 文件作为 new-server canonical 候选；
+3. 由用户/研究负责人确认后，再决定是否以旧文件重新生成 Final reference；
+4. 若确认旧文件 canonical，则必须重新生成 Final reference 并记录新的 SHA/hash；
+5. 不混用旧/新 Final reference。
+```
+

@@ -110,7 +110,42 @@ load_state_dict 要求 rank 精确相等
 
 ## 5. 补充事实
 
-RNG 逻辑坐标包含 rank：
+### 5.1 CUDA-era checkpoint 也无法恢复
+
+实测从 0005 的 2 卡 CUDA-era checkpoint 恢复：
+
+```text
+2 卡恢复：RNG rank 0 vs 1 失败
+1 卡恢复：CPUGeneratorImplState size 5056 vs input 16 失败
+```
+
+checkpoint 内部：
+
+```text
+0005 rng_protocol_state.stream_states.data
+  type torch.Tensor
+  device cpu
+  shape [16]
+
+0014 rng_protocol_state.stream_states.data
+  type torch.Tensor
+  device cpu
+  shape [5056]
+```
+
+根因：
+
+```text
+CUDA generator 状态保存后是 16 长度的 CPU tensor
+train.py 根据 tensor.device=cpu 创建 CPU generator
+CPU generator 期望 5056
+所以恢复失败
+```
+
+因此当前 resume 只对 CPU-era RNG checkpoint 可用。  
+这与 world_size 无关，单卡也无法恢复 CUDA-era checkpoint。
+
+### 5.2 RNG 逻辑坐标包含 rank
 
 ```text
 (seed, stream, attempt, rank, microbatch, sub_index)

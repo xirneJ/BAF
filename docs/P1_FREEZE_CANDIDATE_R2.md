@@ -77,19 +77,92 @@ Unprotected 不施加额外效果保护约束
 | `N_pre` | 计划关系 `N_main = N_pre + N_post` | 数值未定；P1 U 自身只需 `N_main`，但 P3 依赖 `N_pre` |
 | `N_post` | 计划关系 `N_main = N_pre + N_post` | 数值未定；影响 P3 预算 |
 | `N_pilot` | 计划关系 `N_pilot <= N_pre < N_main` | 数值未定；只是中间检查点，不是终止预算 |
-| 初始化 checkpoint | 候选 `0012/snapshot-00000001.pt`，SHA256 `06173b9e...` | 该 checkpoint 是 P0-B 的 **1-step BGC smoke**（δ=0.1，1 次成功更新，world_size=1），不是干净的 B0/base；是否作为 P1 共同初始状态需用户确认 |
+| 初始化 checkpoint | 候选 `0012/snapshot-00000001.pt`，SHA256 `06173b9e...` | 该 checkpoint 是 P0-B 的 **1-step BGC smoke**（δ=0.1，1 次成功更新，world_size=1），不是干净的 B0/base；同时 `AFP/snapshots/alphaflow-B-2.pt` 和 `alphaflow-B-2-finetune-init.pt` 是干净候选，需用户确认 |
 | batch size | 默认配置为 `batch_size=256`、`batch_gpu=32` | 实际 P1 override 未冻结 |
 | batch_gpu | 默认配置为 32 | 实际 P1 override 未冻结；RTX 4090 24GB 需单独确认 |
 | accumulation | `num_accum_rounds` 未冻结 | 需与 global batch 定义一起确认 |
-| GPU 数量 / world_size | 当前环境 2×4090 | P1 使用 1 卡还是 2 卡未冻结 |
+| GPU 数量 / world_size | 当前环境 2×4090；单卡和双卡均可用训练，但 resume 未解决 | P1 使用 1 卡还是 2 卡未冻结 |
+| RNG checkpoint | 当前只能恢复 CPU-era checkpoint；CUDA-era checkpoint 单卡/双卡均无法恢复 | 正式 P1/P2/P3 前必须修复或明确只做不可中断执行 |
 | 训练终点 | `N_main` 成功更新 | 数值待确认 |
 | P1 比较规则细节 | 按 Dev FID@NFE1 排序，NFE2/4 辅助，不设阈值 | 已确认原则；具体 shortlist 人工规则需用户确认 |
+
+### 初始化候选证据
+
+官方/干净候选：
+
+```text
+alphaflow-B-2.pt
+  sha256 061b89090bfdc966cd94d2716354bf6762a1f13ca0a02e12c190a18b97ba115d
+  keys ema, cfg
+  cfg.git_hash 430b4dc
+  cfg.desc alphaflow-sigmoid-latentspace-B-2
+  cfg.experiment_id 0004
+  cfg.training.max_steps 400000
+
+alphaflow-B-2-finetune-init.pt
+  sha256 9f7f9f13a872876bd5a610a474eb3b675fd8de2b68b07a2b1449e5d285084d89
+  keys net, ema, cfg
+  net/ema 与 alphaflow-B-2.pt 的 ema 逐 tensor 完全相等
+```
+
+两者均不含 `stats/optimizer/rng_protocol_state/budget_state`，没有 BGC 更新。
+
+0012 source checkpoint 与官方 base 的差异：
+
+```text
+max_abs_diff_max 4.166
+relative_l2_mean 0.373
+source_checkpoint_id null
+```
+
+因此 0012 不是官方 base 的 1-step fine-tune，不能作为干净 P1 初始化。
+
 
 ## 4. P1 预算关系
 
 ```text
 N_pilot <= N_pre < N_main
 N_main = N_pre + N_post
+```
+
+预算公式：
+
+```text
+P1 = 5 * N_main
+P2 = 16 * N_main
+P3 = 32 * N_post
+BGC_base = 20 * N_main + 32 * N_post
+C0 = N_main
+```
+
+若临时假设 `N_main=5000`、`N_post=4000`，仅用于数量级说明：
+
+```text
+P1 = 25,000 updates
+P2 = 80,000 updates
+P3 = 128,000 updates
+BGC_base = 228,000 updates
+C0 = 5,000 updates
+```
+
+但这两个数值不是正式冻结值。
+
+### 4.1 文档冲突记录
+
+| 位置 | 内容 | 问题 |
+|---|---|---|
+| 计划 §0 第 28 条 | “5k 方案三成功更新” | 可被理解为 N_main=5000 |
+| 计划 §7.2.1 | “5k 成功生成模型 optimizer updates” | 同上 |
+| 计划 §7.2.4 | 只定义符号 N_pilot/N_pre/N_post/N_main | 未给数值 |
+| 计划“仍未确定事项” | `N_pilot/N_pre/N_post/N_main` 数值未定 | 与 5k 的表述冲突 |
+| `docs/P0_B_P0_C_LINUX_VERIFICATION.md` | `--n-pilot 100 --n-pre 1000 --n-main 5000 --n-post 4000 --n-confirm 1000` | dry-run 示例，不能作为正式冻结值 |
+
+结论：
+
+```text
+N_main 是否等于 5000 需要用户明确确认
+N_pilot/N_pre/N_post 数值未冻结
+不得用 dry-run 示例替代正式值
 ```
 
 P1 执行：
