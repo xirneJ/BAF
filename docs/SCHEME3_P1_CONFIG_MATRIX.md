@@ -8,7 +8,7 @@
 
 ```text
 alphaflow-B-2-finetune-init.pt
-（推荐；待用户正式确认）
+（用户确认为共同初始化冻结候选）
 ```
 
 固定：
@@ -74,11 +74,12 @@ init_seed 不控制生成模型、不控制数据采样 RNG
 | sigma_noise | 文档候选 0；旧基线命令 1；recflow 默认 2.0 | 方案三文档/`configs/sampling/recflow.yaml` | 冲突，待用户确认 |
 | time_shifting | 1.0 | `configs/sampling/recflow.yaml` | 源码已确认 |
 | cfg.scale | 1.0 | `configs/sampling/recflow.yaml` | 源码已确认 |
-| batch_size | 256（AlphaFlow 默认） | `infra/experiments/experiments-alphaflow.yaml` | 默认值；P1 未冻结 |
+| batch_size | 256（最终目标；需由 batch_gpu×world_size×accum 实现） | `infra/experiments/experiments-alphaflow.yaml` | 用户正式确认目标；具体实现待实测 |
 | batch_gpu | 32（AlphaFlow 默认） | 同上 | 未验证 |
-| num_accum_rounds | 未冻结 | 数据配置 | 待决策 |
-| world_size | 未冻结 | 启动参数 | 待决策 |
-| N_main | 5000 成功更新（推荐） | 方案三计划 | 推荐，未冻结 |
+| num_accum_rounds | 未冻结 | 数据配置 | 待验证 |
+| world_size | 未冻结 | 启动参数 | 待验证 |
+| N_main | 5000 成功更新 | 用户正式确认 | 已确认 |
+| N_total | 40000 成功更新 | 用户正式确认 | 已确认 |
 
 补充源码事实：
 
@@ -204,36 +205,35 @@ CountSketch mapping hash
 
 ## 5. 训练拓扑
 
+用户正式确认：
+
 ```text
 方案三 P1：8 个配置从共同初始化独立开始
-方案三计划没有定义 BGC Unprotected 分支拓扑
-因此 N_pilot/N_pre/N_post 不自动适用于方案三 P1
+每个配置 N_main = 5000 成功生成模型 optimizer updates
+八配置总预算 N_total = 8 × 5000 = 40000
+方案三 P1 不使用 BGC 的 N_pilot/N_pre/N_post 预算结构
+没有方案三 P1 的 Unprotected 预训练或分支 checkpoint
 ```
 
-推荐：
+计数口径：
 
 ```text
-N_main = 5000 成功生成模型 optimizer updates
-```
-
-待用户确认：
-
-```text
-N_main 是否正式冻结
-是否存在 pilot/pre/post 分支
+只计成功生成模型 optimizer updates
+不计 skip / partial / unknown / φ 更新 / 反事实 Adam / microbatch
 ```
 
 ## 6. Batch/GPU
 
+用户正式确认：
+
 ```text
-B_global = B_gpu × N_GPU × N_accum
-推荐目标 B_global=256
+B_global = 256
+B_global = batch_gpu × world_size × num_accum_rounds
 ```
 
-未冻结：
+仍未冻结：
 
 ```text
-batch_size
 batch_gpu
 num_accum_rounds
 world_size

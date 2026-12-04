@@ -412,11 +412,24 @@ src/data/deterministic.py
     临时设置/恢复 Python/NumPy/Torch RNG
 ```
 
+源码事实：
+
+```text
+build_deterministic_dataloader 没有显式 DataLoader generator
+build_deterministic_dataloader 没有 worker_init_fn
+build_deterministic_dataloader 默认 persistent_workers/prefetch 由调用方传入
+configs/dataset/base.yaml:
+  num_workers=6
+  prefetch_factor=3
+  persistent_workers=true
+```
+
 因此：
 
 ```text
 worker 自身 RNG 不参与样本内容和 batch 顺序
 worker 内部随机数会被 per-sample seed 覆盖并恢复
+DataLoader 没有显式 generator/worker_init_fn 需要额外保存
 ```
 
 但：
@@ -425,6 +438,24 @@ worker 内部随机数会被 per-sample seed 覆盖并恢复
 src/data/stateful.py 明确说明
 multi-worker/persistent DataLoader 的 worker 级确定性
 仍属于 P0-C/后续验证范围
+```
+
+影响范围：
+
+```text
+确定性 sampler 下，数据顺序和样本 augmentation 应由坐标决定
+但 worker 内部若存在未覆盖的全局随机操作，仍可能受 worker 初始 RNG 影响
+prefetch/persistent 可能改变 worker 生命周期，但不改变确定性坐标
+```
+
+最小修复方案（未实施）：
+
+```text
+1. 为 build_deterministic_dataloader 增加显式 worker_init_fn，
+   用 worker id + seed 派生 worker RNG；
+2. 在 checkpoint 中保存 worker 初始化规格（不是保存每个 worker RNG）；
+3. 增加 num_workers>0、persistent_workers=true 的端到端恢复测试；
+4. 若 worker 内存在非确定性操作，改为 per-sample seed 覆盖。
 ```
 
 当前 checkpoint 数据状态：

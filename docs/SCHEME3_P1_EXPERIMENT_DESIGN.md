@@ -80,9 +80,38 @@ finetune-init 额外提供 net
 状态：
 
 ```text
-[推荐] finetune-init
+[用户正式确认] finetune-init 作为共同初始化冻结候选
 [已通过 Linux/GPU 工程验证] whole_state=false + allow_missing_extra_state_on_start=true 加载 net/ema
-[待用户确认] 是否正式冻结为共同初始化
+[已通过 Linux/GPU 工程验证] optimizer 按 fresh initialization 处理
+[待实现] 八配置从该 checkpoint 独立初始化的运行时验证
+[待实现] checkpoint 记录初始化文件 path/hash/cfg hash
+```
+
+### 3.1 共同初始化核对状态
+
+| 核对项 | 结论 | 证据/状态 |
+|---|---|---|
+| 八配置使用同一初始化文件 | 注册表均指向 finetune-init | 源码已注册；运行时未验证 |
+| 不继承 BGC optimizer/history | `whole_state=false` 不加载 optimizer/stats | 源码 + 单次 raw init 已验证 |
+| 八配置模型参数一致 | 尚无八配置实例化对比 | 待实现/测试 |
+| path/hash/cfg hash 写入记录 | 当前 checkpoint meta 只有 config_hash/experiment_id | 缺口 |
+| 无原始官方文件时记录来源 | 需要显式 provenance 字段 | 缺口 |
+
+`whole_state=false` 的实际行为：
+
+```text
+只加载 net/ema
+不加载 optimizer
+不加载 attempts/successful_updates/EMA counts
+不加载 data/RNG
+```
+
+原始官方文件区别：
+
+```text
+当前新服务器只有 finetune-init
+本基线是 weight-equivalent
+不能声明原始 alphaflow-B-2.pt 已在新服务器直接实测
 ```
 
 ## 4. 固定系数与 seed
@@ -120,62 +149,65 @@ T 维度是否共享同一 I/A 的 init_seed：
 
 ## 5. 训练预算
 
-方案三 P1 计划记录：
+用户正式确认：
 
 ```text
-5k 成功生成模型 optimizer updates
+每个配置 N_main = 5000 成功生成模型 optimizer updates
+八配置总预算 N_total = 8 × 5000 = 40000
 ```
 
-状态：
+计数单位：
 
 ```text
-[推荐] N_main = 5000
-[非正式冻结]
+成功的生成模型 optimizer updates
 ```
 
-预算计数：
+不计入：
 
 ```text
-只计成功的生成模型 optimizer updates
-不计 skip / partial / unknown / φ 更新 / 反事实 Adam / microbatch
+skip / partial / unknown
+φ 更新
+反事实 Adam 更新
+microbatch
 ```
 
 P1 训练拓扑：
 
 ```text
 8 个配置从共同初始化独立开始
-方案三计划没有 BGC Unprotected 分支拓扑
-因此不直接套用 BGC 的 N_pilot/N_pre/N_post
-```
-
-`N_pilot/N_pre/N_post` 是否适用于方案三 P1：
-
-```text
-[待用户确认]
-当前计划只记录 5k 主预算，没有定义方案三 P1 的分支预算。
-```
-
-## 6. Batch 与 GPU
-
-推荐目标：
-
-```text
-B_global = 256
-B_global = B_gpu × N_GPU × N_accum
+每个配置训练到 N_main=5000
+方案三 P1 不使用 BGC 的 N_pilot/N_pre/N_post 预算结构
+不存在方案三 P1 的 Unprotected 预训练或分支 checkpoint
 ```
 
 状态：
 
 ```text
-[推荐目标] 256
-[未冻结] batch_size
-[未冻结] batch_gpu
-[未冻结] num_accum_rounds
-[未冻结] world_size
-[待实测] 24GB 4090 上的 batch_gpu 组合
+[用户正式确认] N_main=5000
+[用户正式确认] N_total=40000
+[用户正式确认] 不使用 BGC N_pilot/N_pre/N_post
 ```
 
-不得凭显存估算冻结。
+## 6. Batch 与 GPU
+
+用户正式确认：
+
+```text
+B_global = 256
+B_global = batch_gpu × world_size × num_accum_rounds
+```
+
+状态：
+
+```text
+[用户正式确认] B_global=256
+[未冻结] batch_gpu
+[未冻结] world_size
+[未冻结] num_accum_rounds
+[待实测] 24GB RTX 4090 上的具体组合
+```
+
+不得把示例组合写成已冻结值。
 
 ## 7. 训练配置核查项
 
@@ -221,15 +253,19 @@ Final canonical 不阻塞 P1
 ## 9. 状态标记
 
 ```text
-[已确认] 方案三 P1 八配置维度
+[用户正式确认] 方案三 P1 八配置维度
+[用户正式确认] N_main=5000
+[用户正式确认] N_total=40000
+[用户正式确认] global batch=256
+[用户正式确认] 不使用 BGC N_pilot/N_pre/N_post
 [已确认] rho=0.1 仅属于方案三
 [已确认] δ 不进入方案三 P1
-[推荐] N_main=5000
-[推荐] global batch=256
 [已通过工程验证] finetune-init raw init
-[待用户确认] P1 初始化冻结
-[待用户确认] N_main/N_pilot/N_pre
-[待用户确认] batch/GPU 组合
+[正式冻结候选] finetune-init 作为共同初始化
+[待用户确认] 是否将冻结候选转为正式冻结
+[待实测] batch_gpu/world_size/num_accum_rounds
 [待用户确认] sigma_noise
 [待源码实现确认] 八配置与 seed 映射
 ```
+
+`N_main`、`N_total`、`B_global` 和不采用 BGC 预算结构已由用户正式确认，不再列为待确认。

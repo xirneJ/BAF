@@ -293,7 +293,7 @@ finetune-init 只增加了 net 副本
 
 ## 10. 实际测得的官方 Dev FID（5k，NFE1）
 
-`[Linux/GPU 实测]`
+`[official-weight-equivalent Dev FID, finetune-init checkpoint]`
 
 新服务器没有 `alphaflow-B-2.pt` 原文件，只有权重等价的
 `alphaflow-B-2-finetune-init.pt`；其 net/ema 与官方 EMA 逐 tensor 相等，

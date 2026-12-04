@@ -37,9 +37,14 @@ def test_scheme3_p1_seed_mapping_and_t_sharing():
 def test_scheme3_p1_status_and_pending_parameters_are_explicit():
     for config in p1.list_configs():
         assert config.status == p1.ConfigStatus.DESIGN_CANDIDATE
-        assert "N_main" in config.pending_parameters
+        assert config.n_main == 5000
+        assert config.n_total == 40000
+        assert config.global_batch == 256
+        assert "N_main" not in config.pending_parameters
+        assert "batch_size" not in config.pending_parameters
         assert "sigma_noise" in config.pending_parameters
         assert "batch_gpu" in config.pending_parameters
+        assert "world_size" in config.pending_parameters
 
 
 def test_scheme3_p1_lookup_and_hash():

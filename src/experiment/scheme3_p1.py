@@ -40,16 +40,15 @@ INIT_SEEDS: dict[tuple[str, str], int] = {
 
 TRAINING_SEED = 0
 RHO = 0.1
+N_MAIN = 5000
+N_TOTAL = 8 * N_MAIN
+GLOBAL_BATCH = 256
 SHARED_INIT_CHECKPOINT = "alphaflow-B-2-finetune-init.pt"
 
-# Not frozen by this module.  Keep the list explicit so callers cannot mistake
-# registry values for formal freezes.
+# Not frozen by this module.  User-confirmed N_main=5000, N_total=40000 and
+# GLOBAL_BATCH=256 are recorded as fixed fields below; implementation-specific
+# batch decomposition and evaluation noise remain pending.
 PENDING_PARAMETERS: tuple[str, ...] = (
-    "N_main",
-    "N_pilot",
-    "N_pre",
-    "N_post",
-    "batch_size",
     "batch_gpu",
     "num_accum_rounds",
     "world_size",
@@ -75,6 +74,9 @@ class Scheme3P1Config:
     init_seed: int
     training_seed: int = TRAINING_SEED
     rho: float = RHO
+    n_main: int = N_MAIN
+    n_total: int = N_TOTAL
+    global_batch: int = GLOBAL_BATCH
     shared_init_checkpoint: str = SHARED_INIT_CHECKPOINT
     status: ConfigStatus = ConfigStatus.DESIGN_CANDIDATE
     pending_parameters: tuple[str, ...] = field(default_factory=lambda: PENDING_PARAMETERS)
@@ -95,6 +97,12 @@ class Scheme3P1Config:
             raise Scheme3P1Error("Training seed must remain 0 in the current design.")
         if self.rho != RHO:
             raise Scheme3P1Error("Scheme-3 rho must remain 0.1 in the current design.")
+        if self.n_main != N_MAIN or self.n_total != N_TOTAL:
+            raise Scheme3P1Error(
+                "Scheme-3 confirmed budget is N_main=5000 and N_total=40000."
+            )
+        if self.global_batch != GLOBAL_BATCH:
+            raise Scheme3P1Error("Scheme-3 confirmed global batch is 256.")
 
     def to_dict(self) -> dict[str, Any]:
         payload = asdict(self)
