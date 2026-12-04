@@ -116,6 +116,37 @@ configs/sampling/recflow.yaml:
 
 `[源码已确认]`
 
+已新增纯注册模块：
+
+```text
+src/experiment/scheme3_p1.py
+  SCHEME3_P1_VERSION
+  INIT_SEEDS
+  Scheme3P1Config
+  8 配置注册表
+  T1/T2 共享 init_seed 的显式校验
+```
+
+该模块只做：
+
+```text
+配置 ID / I / T / A
+init_seed
+training_seed=0
+rho=0.1
+status=design_candidate
+pending parameters
+```
+
+不实现：
+
+```text
+补偿网络
+T1/T2 目标
+训练入口
+评价
+```
+
 仓库当前实现的是：
 
 ```text
