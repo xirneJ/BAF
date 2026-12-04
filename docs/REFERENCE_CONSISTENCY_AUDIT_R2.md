@@ -213,7 +213,9 @@ metadata: JFIF, Adobe, Photoshop, EXIF, XMP
 ```text
 旧：/mnt/win/data/imagenet/val 本地副本，来源归档未记录 SHA/来源列表
 新：ModelScope 数据集 tany0699/imagenet_val 下载的 imagenet_val.zip
-    （文件 6670622155 bytes，val.csv 提供类别映射）
+    zip size 6670622155 bytes
+    zip sha256 cd913c0d92850ce361a1be96195ec637e4b466ef54e0306a974d3ba6ccdf1734
+    val.csv 提供类别映射
 ```
 
 证据判断：
@@ -222,6 +224,7 @@ metadata: JFIF, Adobe, Photoshop, EXIF, XMP
 旧文件是 RGB，且带 Photoshop/EXIF/XMP，不能证明是原始 ImageNet 归档字节。
 新文件是 CMYK，带 Adobe marker，保留原始 CMYK 颜色空间；
 旧文件更可能是经过 RGB 转换/再编码的派生文件。
+新 zip 有明确 ModelScope 数据集来源和 SHA256。
 ```
 
 但仅凭文件元数据不能完成权威 canonical 判定。  

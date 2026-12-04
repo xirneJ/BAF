@@ -87,6 +87,37 @@ relative_l2_mean 0.3726716501594976
 最终选哪个必须由用户确认，本文件不自行决定。
 ```
 
+### 来源证据
+
+旧服务器 AFP 仓库文档和脚本明确记录：
+
+```text
+官方发布来源：
+  snap-research/alphaflow
+  https://huggingface.co/snap-research/alphaflow/resolve/main/alphaflow-B-2.pt
+
+AFP/README.md:
+  alphaflow-B-2.pt 对应 α-Flow-B/2
+
+AFP/scripts/make_finetune_snapshot.py:
+  从 alphaflow-B-2.pt 生成 alphaflow-B-2-finetune-init.pt
+
+AFP/docs/STAGE3_RESULTS_3K.md:
+  起点：snapshots/alphaflow-B-2-finetune-init.pt
+  （released B/2 velocity checkpoint，统一初始化）
+
+AFP/docs/STAGE3_FORMAL_TRAINING_PLAN.md、LATENT_VALIDATION_PLAN.md 等：
+  使用 training.resume.on_start_ckpt_path="$PWD/snapshots/alphaflow-B-2-finetune-init.pt"
+```
+
+因此：
+
+```text
+alphaflow-B-2.pt 是官方 released AlphaFlow B/2 checkpoint
+alphaflow-B-2-finetune-init.pt 是官方 checkpoint 的 fine-tune 初始化副本
+二者都不含 BGC 状态
+```
+
 ## 2. 单卡 / 双卡执行条件
 
 ### 2.1 已实测事实
