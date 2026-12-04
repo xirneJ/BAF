@@ -287,6 +287,64 @@ finetune-init 只增加了 net 副本
 该命令只读，不训练，不修改 checkpoint。  
 本轮已在旧服务器执行一次；如需复现，命令如下：
 
+```text
+见上文 diff 脚本
+```
+
+## 10. 实际测得的官方 Dev FID（5k，NFE1）
+
+`[Linux/GPU 实测]`
+
+新服务器没有 `alphaflow-B-2.pt` 原文件，只有权重等价的
+`alphaflow-B-2-finetune-init.pt`；其 net/ema 与官方 EMA 逐 tensor 相等，
+cfg diff 为 0。因此本轮使用 finetune-init 作为 **权重等价替代文件**完成实测。
+
+生成：
+
+```text
+checkpoint: snapshots/alphaflow-B-2-finetune-init.pt
+output: data/generate/dev-official-B2-5k-nfe1-finetune
+samples: 5000
+seeds: 0-4999
+sampling: recflow
+sigma_noise: 1
+num_steps: 1
+enable_trajectory_sampling: true
+VAE: snapshots/sd_vae_ft_ema.pt
+HF_HUB_OFFLINE=1
+```
+
+评价：
+
+```text
+metrics: [fid5k_full]
+Dev reference: data/stats/bgc-dev-5k-inception-2015-12-05-stat-mean_cov.pkl
+dataset: data/imagenet_val_flat
+fid_guard: dev / nfe=1 / eval_seed=0 / frame_seed=1
+```
+
+结果：
+
+```text
+fid5k_full = 49.11650959616504
+```
+
+记录文件：
+
+```text
+data/generate/dev-official-B2-5k-nfe1-finetune/metrics.json
+data/results/dev-official-B2-finetune-fid-guard.json
+```
+
+限制：
+
+```text
+本轮使用的是权重等价的 finetune-init 文件，不是 alphaflow-B-2.pt 原文件
+sigma_noise=1 是此前官方命令的设置；sigma_noise=0 的正式冻结仍未决定
+```
+
+正式对照前仍应把原始 `alphaflow-B-2.pt` 放入新服务器，并用同一协议复跑一次。
+
 ```bash
 cd /home/xyds25/qiangchen/BAF
 /home/xyds25/qiangchen/BAF/env/bin/python - <<'PY'
