@@ -3,13 +3,62 @@
 状态：**核心 CPU 组件已实现；训练入口集成与 GPU 验证未完成。**
 本轮不启动训练，不宣称完整训练入口已实现。
 
+## 新版 AlphaFlow + BGC 六层架构
+
+### 第 1 层：数据与采样
+
+```text
+SD-VAE latent 数据、原版 DataLoader、原版数据分布
+```
+
+### 第 2 层：特征提取骨干网络
+
+```text
+原版 Latent SiT / DiT
+```
+
+### 第 3 层：输出头与重参数化
+
+```text
+原版 latent velocity 预测、AlphaFlow preconditioning
+```
+
+### 第 4 层：Flow 路径与速度目标构造
+
+```text
+原版 Flow 插值、TFM/TC 目标构造、JVP/有限差分
+```
+
+### 核心创新板块
+
+### 第 5 层：目标函数与优化器层
+
+```text
+原版 AlphaFlow 目标梯度 g_0
+
+BGC 补偿网络
+  Δg_phi = F_phi(X)
+
+补偿后的生成模型梯度
+  g_main = g_0 + Δg_phi
+
+原版 Adam + 梯度处理
+```
+
+### 第 6 层：评估与生成
+
+```text
+原版 recflow + SD-VAE decode + FID 等评价
+```
+
 ## 修改边界
 
 ```text
-除“目标函数与优化器层”外，
-数据与采样、特征提取骨干、输出头与重参数化、
-前向重构与物理动力、评估与生成管线
-均保持原版 AlphaFlow 代码，不做修改。
+第 1～4、6 层保持原版 AlphaFlow 代码。
+第 5 层是唯一核心创新板块。
+BGC 补偿路径已实现。
+scheme3 CPU 组件已实现。
+真实 AlphaFlow 训练循环接线尚未完成。
 ```
 
 数据与采样层已恢复：
