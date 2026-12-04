@@ -42,11 +42,17 @@ def extract_fid_value(result_dict: Mapping[str, Any], metric_name: str) -> tuple
     if not isinstance(metric, Mapping) and hasattr(metric, "items"):
         metric = dict(metric.items())
     if isinstance(metric, Mapping):
+        inner = metric.get("results")
+        if inner is not None:
+            if not isinstance(inner, Mapping) and hasattr(inner, "items"):
+                inner = dict(inner.items())
+            metric = inner
+    if isinstance(metric, Mapping):
         for key in ("fid", "value", "mean_fid"):
             if key in metric:
                 return float(metric[key]), int(metric.get("count", 0))
         numeric = [float(value) for value in metric.values() if isinstance(value, (int, float))]
-        if len(numeric) == 1:
+        if numeric:
             return numeric[0], int(metric.get("count", 0))
     if isinstance(metric, (int, float)):
         return float(metric), 0
