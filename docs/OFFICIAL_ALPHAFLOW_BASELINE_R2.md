@@ -263,8 +263,29 @@ Final canonical / Final reference 必须在最终 Final 评价前解决
 
 ## 9. cfg 逐字段 diff 的服务器命令
 
+已在旧服务器实际执行，结果：
+
+```text
+NUM_DIFFERENCES 0
+EMA_NET_EQUAL True
+```
+
+即：
+
+```text
+alphaflow-B-2.pt 与 alphaflow-B-2-finetune-init.pt 的 cfg 逐字段完全一致
+两者 EMA 权重与 finetune-init 的 net 权重逐 tensor 一致
+```
+
+因此可确认：
+
+```text
+finetune-init 只增加了 net 副本
+没有 cfg 差异导致训练/生成语义不同
+```
+
 该命令只读，不训练，不修改 checkpoint。  
-本轮未执行，因为两个 checkpoint 只在训练服务器上。
+本轮已在旧服务器执行一次；如需复现，命令如下：
 
 ```bash
 cd /home/xyds25/qiangchen/BAF
