@@ -485,6 +485,13 @@ def test_i1_and_i2_first_step_have_expected_optimizer_history(tmp_path):
 
 
 def test_restore_loaded_rank_rng_state_after_post_load_consumers(monkeypatch):
+    import sys
+    import types
+
+    try:
+        import wandb  # noqa: F401
+    except ModuleNotFoundError:
+        sys.modules.setdefault("wandb", types.ModuleType("wandb"))
     from src.training import network_utils
 
     expected = rp.capture_rng_state()

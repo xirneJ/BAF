@@ -319,8 +319,16 @@ def train(cfg: DictConfig):
         if bgc_step_info is not None:
             bgc_stats_for_budget = bgc_step_info[2]
         forced_status = os.environ.get('BGC_DEBUG_FORCE_UPDATE_STATUS')
+        debug_skip_attempts_raw = os.environ.get('BGC_DEBUG_SKIP_MAX_ATTEMPTS')
+        debug_skip_attempts = (
+            int(debug_skip_attempts_raw) if debug_skip_attempts_raw else 0
+        )
         if forced_status:
             update_status = UpdateStatus(forced_status)
+        elif debug_skip_attempts > 0 and int(attempt_id) < debug_skip_attempts:
+            # Test-only bounded skip: only the first N attempts are forced to
+            # skip, so a short smoke run can terminate normally afterwards.
+            update_status = UpdateStatus.SKIP
         else:
             update_status = classify_update_status(
                 optimizer_stepped=optimizer_stepped,
