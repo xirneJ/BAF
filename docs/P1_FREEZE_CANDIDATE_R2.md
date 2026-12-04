@@ -68,6 +68,28 @@ Unprotected 不施加额外效果保护约束
 | 单 seed 解释 | 不将单 seed 微小差异解释为显著 | 已确认 |
 | Final 使用 | 不得参与候选选择；最终一次性评估 | 已确认 |
 
+## 2A. 数据角色与阶段边界
+
+数据角色已确定：
+
+```text
+Train：训练
+Meta-Train：元训练条件采样
+Meta-Holdout：独立监控
+Dev：P1 配置评价和选择
+Final：最终评价
+```
+
+阶段依赖：
+
+```text
+P1 使用 Dev，不使用 Final
+Final canonical 未确定不是 P1 启动阻塞条件
+Final canonical / Final reference 必须在最终 Final 评价之前解决
+```
+
+不得因 Final canonical 待确认而错误地阻塞 P1，也不得提前使用 Final 做 P1 选模。
+
 ## 3. 待确认项（不得自行决定）
 
 | 项目 | 当前材料 | 待确认原因 |

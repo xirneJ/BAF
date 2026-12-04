@@ -194,3 +194,96 @@ checkpoint 在成功 update 边界保存
    运行 scripts/bgc/verify_rng_pairing.py，
    确认 RNG_PAIRING_OK，五流语义未变。
 ```
+
+## 7. 源码审查发现的设备元数据限制
+
+`[源码已确认，待确认是否要求修复]`
+
+当前实现：
+
+```text
+local state 保存各自的 generator_device
+aggregate 顶层 generator_device = 第一个 rank 的设备
+aggregate 要求所有 rank 的 generator_device 完全相同
+train.py 用 aggregate 顶层 generator_device 构造 protocol
+load_state_dict 选择 states_by_rank[current_rank] 后校验设备
+```
+
+因此：
+
+```text
+如果所有 rank 都使用泛化的 "cuda"（当前训练入口的 device 是 torch.device('cuda')），
+则每个进程的 torch.Generator(device='cuda') 使用自己的当前 CUDA device，
+当前设计可以工作。
+
+如果各 rank 显式保存不同设备字符串（例如 cuda:0 / cuda:1），
+aggregate_rank_states 会在保存前因 generator_device 不一致而报错。
+```
+
+这不是静默错误恢复，而是显式失败。  
+但如果要求“不同 CUDA device 字符串各 rank 独立保存/恢复”，当前设计不支持，需要最小修改：
+
+```text
+1. aggregate 不要求所有 rank 的 generator_device 相同；
+2. 增加按 rank 取 local state 的 helper；
+3. train.py 构造 protocol 时使用当前 rank 的 local state 的 generator_device，
+   而不是 aggregate 顶层 generator_device；
+4. load_state_dict 继续只使用 states_by_rank[current_rank]。
+```
+
+本轮按要求不修改代码，等待确认。
+
+## 8. 严格续训状态核查
+
+`[源码已确认]`
+
+### 五流 RNG protocol
+
+```text
+保存：stats.rng_protocol_state -> aggregate per rank
+恢复：IndependentRNGProtocol.load_state_dict
+```
+
+### legacy global RNG
+
+```text
+保存：rng_states = collect_rank_rng_states()
+恢复：仅 resume_cfg.rng_policy == "restore"
+```
+
+### data loader / data position
+
+```text
+保存：data_states = collect_rank_data_states(data)
+恢复：仅 resume_cfg.data_policy == "restore"
+legacy 分支会尝试 dataloader.load_state_dict，失败只 warning
+```
+
+### optimizer / EMA
+
+```text
+optimizer：save_snapshot 保存，主进程写；whole_state 恢复
+EMA：save_snapshot 保存 ema；load_states 加载 ema
+attempt/successful_updates/ema_updates：TrainingStats 从 snapshot['stats'] 恢复
+budget_state：TrainingStats 恢复
+```
+
+正式严格续训最低配置：
+
+```text
+world_size 固定
+data_policy=restore
+rng_policy=restore
+checkpoint 在成功 update 边界保存
+per-rank RNG protocol 完整
+```
+
+本轮未修改默认策略。
+
+## 9. 本地 CPU 测试
+
+```text
+146 passed, 2 skipped
+```
+
+GPU/Linux 测试仍未执行。

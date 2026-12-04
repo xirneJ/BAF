@@ -249,4 +249,68 @@ alphaflow-original-total-latentspace-B-2
 5. CUDA-era RNG checkpoint 无法 resume，P1/P2/P3 中断恢复前必须修复
 6. 官方 checkpoint 的 Dev FID 本轮未执行
 7. Final canonical 图片尚未最终确认
+   注意：Final canonical 不是 P1 启动阻塞项；P1 使用 Dev。
+   它只阻塞最终 Final 评价。
+```
+
+## 8. Final canonical 的阶段归属
+
+```text
+P1 使用 Dev，不使用 Final
+Final canonical 不影响 P1 启动
+Final canonical / Final reference 必须在最终 Final 评价前解决
+```
+
+## 9. cfg 逐字段 diff 的服务器命令
+
+该命令只读，不训练，不修改 checkpoint。  
+本轮未执行，因为两个 checkpoint 只在训练服务器上。
+
+```bash
+cd /home/xyds25/qiangchen/BAF
+/home/xyds25/qiangchen/BAF/env/bin/python - <<'PY'
+import json
+import torch
+from omegaconf import OmegaConf
+
+A = '/home/xyds25/qiangchen/AFP/snapshots/alphaflow-B-2.pt'
+B = '/home/xyds25/qiangchen/AFP/snapshots/alphaflow-B-2-finetune-init.pt'
+
+a = torch.load(A, map_location='cpu', weights_only=False)
+b = torch.load(B, map_location='cpu', weights_only=False)
+ca = OmegaConf.to_container(OmegaConf.create(a['cfg']), resolve=False)
+cb = OmegaConf.to_container(OmegaConf.create(b['cfg']), resolve=False)
+
+differences = []
+
+def walk(x, y, path=''):
+    if type(x) is not type(y):
+        differences.append(('TYPE', path, type(x).__name__, type(y).__name__))
+        return
+    if isinstance(x, dict):
+        for key in sorted(set(x) | set(y)):
+            child = f'{path}/{key}'
+            if key not in x:
+                differences.append(('ONLY_B', child, None, y[key]))
+            elif key not in y:
+                differences.append(('ONLY_A', child, x[key], None))
+            else:
+                walk(x[key], y[key], child)
+    elif isinstance(x, list):
+        if len(x) != len(y):
+            differences.append(('LEN', path, len(x), len(y)))
+        for index, (xx, yy) in enumerate(zip(x, y)):
+            walk(xx, yy, f'{path}/{index}')
+    elif x != y:
+        differences.append(('VALUE', path, x, y))
+
+walk(ca, cb)
+print('NUM_DIFFERENCES', len(differences))
+for item in differences:
+    print(json.dumps(item, ensure_ascii=False, default=str))
+
+# 额外核对参数
+if a.get('ema') is not None and b.get('net') is not None:
+    print('NET_EQ_BASE_EMA', all(torch.equal(a['ema'][k], b['net'][k]) for k in a['ema'] if hasattr(a['ema'][k], 'shape') and k in b['net']))
+PY
 ```
