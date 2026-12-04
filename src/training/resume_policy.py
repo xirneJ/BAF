@@ -213,6 +213,37 @@ def collect_rank_rng_states() -> list[dict[str, Any]] | None:
     return [item for item in gathered if item is not None]
 
 
+def collect_rank_rng_protocol_states(
+    local_state: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Collect every rank's five-stream RNG state before rank 0 saves.
+
+    The aggregate stores one complete local state per rank.  Rank 0 is not
+    allowed to stand in for another rank.
+    """
+    if local_state is None:
+        return None
+    # A snapshot loaded from a previous checkpoint already contains the
+    # aggregate; do not try to gather it again as if it were a local state.
+    if local_state.get("states_by_rank") is not None:
+        return local_state
+    from src.experiment.rng_protocol import aggregate_rank_states
+
+    if not (torch.distributed.is_available() and torch.distributed.is_initialized()):
+        return aggregate_rank_states([local_state])
+    world_size = torch.distributed.get_world_size()
+    if world_size <= 1:
+        return aggregate_rank_states([local_state])
+    gathered: list[dict[str, Any] | None] = [None] * world_size
+    torch.distributed.all_gather_object(gathered, local_state)
+    states = [item for item in gathered if item is not None]
+    if len(states) != world_size:
+        raise CheckpointIntegrityError(
+            f"Expected {world_size} rank RNG protocol states, got {len(states)}."
+        )
+    return aggregate_rank_states(states)
+
+
 def collect_rank_data_states(data: Any) -> list[dict[str, Any]]:
     """Collect per-rank data positions, never substituting rank-0 state."""
     state = capture_data_state(data)

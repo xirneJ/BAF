@@ -406,6 +406,12 @@ def save_snapshot(cfg, nets: Nets, optimizers: Optimizers, data: Data, stats: lo
     else:
         optim_state_dict = None
 
+    stats_dict = asdict(stats)
+    local_rng_protocol_state = stats_dict.get('rng_protocol_state')
+    stats_dict['rng_protocol_state'] = checkpoint_utils.collect_rank_rng_protocol_states(
+        local_rng_protocol_state
+    )
+
     snapshot = {
         # Main module's state.
         'net': misc.unwrap_module(nets.net).state_dict(),
@@ -417,7 +423,7 @@ def save_snapshot(cfg, nets: Nets, optimizers: Optimizers, data: Data, stats: lo
         # Miscellanous states.
         'cfg': cfg.to_dict(),
         'vis': {k: (v.to('cpu') if isinstance(v, (torch.Tensor, TensorGroup)) else v) for k, v in vis.items()},
-        'stats': asdict(stats),
+        'stats': stats_dict,
         'dataloader': data.dataloader.state_dict() if hasattr(data.dataloader, 'state_dict') else None, # not all dataloaders have a state dict
         'ddp_consistency_checks': is_consistent,
     }

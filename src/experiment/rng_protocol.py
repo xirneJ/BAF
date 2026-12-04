@@ -32,6 +32,47 @@ import torch
 RNG_PROTOCOL_VERSION = "bgc-rng-protocol-v1"
 RNG_STREAMS = ("data", "class", "noise", "time", "augmentation")
 
+
+def _current_world_size() -> int:
+    if torch.distributed.is_available() and torch.distributed.is_initialized():
+        return int(torch.distributed.get_world_size())
+    return 1
+
+
+def aggregate_rank_states(rank_states: list[dict[str, Any]]) -> dict[str, Any]:
+    """Build a checkpoint-safe aggregate of per-rank local RNG states.
+
+    The aggregate must only be constructed after every rank's local state has
+    been collected.  It never substitutes rank 0 for another rank.
+    """
+    if not rank_states:
+        raise RNGProtocolError("Cannot aggregate an empty RNG state list.")
+    ordered = sorted(rank_states, key=lambda item: int(item["rank"]))
+    ranks = [int(item["rank"]) for item in ordered]
+    if ranks != list(range(len(ordered))):
+        raise RNGProtocolError(
+            f"RNG rank states must cover 0..N-1 exactly, got {ranks!r}."
+        )
+    first = ordered[0]
+    version = first.get("protocol_version")
+    seed = int(first["seed"])
+    device = first.get("generator_device")
+    for item in ordered:
+        if item.get("protocol_version") != version:
+            raise RNGProtocolError("RNG rank states use different protocol versions.")
+        if int(item["seed"]) != seed:
+            raise RNGProtocolError("RNG rank states use different seeds.")
+        if item.get("generator_device") != device:
+            raise RNGProtocolError("RNG rank states use different generator devices.")
+    return {
+        "protocol_version": version,
+        "seed": seed,
+        "world_size": len(ordered),
+        "generator_device": device,
+        "states_by_rank": {int(item["rank"]): item for item in ordered},
+    }
+
+
 _ACTIVE_PROTOCOL: ContextVar["IndependentRNGProtocol | None"] = ContextVar(
     "bgc_active_rng_protocol", default=None
 )
@@ -277,6 +318,8 @@ class IndependentRNGProtocol:
             "protocol_version": self.version,
             "seed": self.seed,
             "rank": self.rank,
+            "world_size": _current_world_size(),
+            "generator_device": str(self.device),
             "attempt": self.attempt,
             "microbatch": self.microbatch,
             "stream_states": {
@@ -286,6 +329,25 @@ class IndependentRNGProtocol:
         }
 
     def load_state_dict(self, state: dict[str, Any]) -> None:
+        # New checkpoints contain one local state per rank.  Select only this
+        # rank's state; never substitute rank 0 for another rank.
+        if "states_by_rank" in state:
+            saved_world_size = int(state.get("world_size", 0))
+            current_world_size = _current_world_size()
+            if saved_world_size != current_world_size:
+                raise RNGProtocolError(
+                    f"Checkpoint RNG world_size {saved_world_size} does not match "
+                    f"current world_size {current_world_size}."
+                )
+            rank_states = state.get("states_by_rank")
+            if not isinstance(rank_states, dict):
+                raise RNGProtocolError("Checkpoint RNG states_by_rank must be a dict.")
+            if self.rank not in rank_states:
+                raise RNGProtocolError(
+                    f"Checkpoint has no RNG state for rank {self.rank}."
+                )
+            state = rank_states[self.rank]
+
         version = state.get("protocol_version")
         if version != RNG_PROTOCOL_VERSION:
             raise RNGProtocolError(
@@ -299,6 +361,18 @@ class IndependentRNGProtocol:
         if int(state["rank"]) != self.rank:
             raise RNGProtocolError(
                 f"Checkpoint RNG rank {state['rank']!r} does not match {self.rank!r}."
+            )
+        saved_world_size = state.get("world_size")
+        if saved_world_size is not None and int(saved_world_size) != _current_world_size():
+            raise RNGProtocolError(
+                f"Checkpoint RNG world_size {saved_world_size!r} does not match "
+                f"current world_size {_current_world_size()}."
+            )
+        saved_device = state.get("generator_device")
+        if saved_device is not None and torch.device(saved_device) != self.device:
+            raise RNGProtocolError(
+                f"Checkpoint RNG generator device {saved_device!r} does not match "
+                f"{str(self.device)!r}."
             )
         self.attempt = int(state["attempt"])
         self.microbatch = int(state["microbatch"])

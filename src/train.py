@@ -72,12 +72,18 @@ def train(cfg: DictConfig):
     # successful optimizer updates.
     protocol_device = device
     if stats.rng_protocol_state is not None:
-        stream_states = stats.rng_protocol_state.get('stream_states', {})
-        first_state = next(iter(stream_states.values()), None)
-        if torch.is_tensor(first_state):
-            # CPU-era checkpoints must keep CPU generators; sampling helpers
-            # move their draws to CUDA. CUDA-era checkpoints restore CUDA ones.
-            protocol_device = first_state.device
+        # New checkpoints record the generator device explicitly.  A CUDA
+        # generator's get_state() is a CPU tensor, so tensor.device is not
+        # evidence that the original generator was a CPU generator.
+        saved_device = stats.rng_protocol_state.get('generator_device')
+        if saved_device is not None:
+            protocol_device = torch.device(saved_device)
+        else:
+            stream_states = stats.rng_protocol_state.get('stream_states', {})
+            first_state = next(iter(stream_states.values()), None)
+            if torch.is_tensor(first_state):
+                # Legacy CPU-era checkpoints have no device metadata.
+                protocol_device = first_state.device
     rng_protocol = IndependentRNGProtocol(
         seed=seed,
         rank=dist.get_rank(),

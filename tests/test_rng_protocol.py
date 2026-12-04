@@ -8,6 +8,7 @@ from src.experiment.rng_protocol import (
     RNGProtocolError,
     RNG_STREAMS,
     IndependentRNGProtocol,
+    aggregate_rank_states,
     derive_seed,
     paired_draw,
     paired_draw_normal,
@@ -94,3 +95,73 @@ def test_paired_draw_is_independent_of_other_stream_consumption():
         paired_draw_normal(21, "noise", 3, 1, 2, (10,)),
     )
     assert derive_seed(21, "noise", 3, 1, 2) == derive_seed(21, "noise", 3, 1, 2)
+
+
+def test_state_records_generator_device_and_world_size():
+    state = IndependentRNGProtocol(seed=3, rank=0).state_dict()
+    assert state["generator_device"] == "cpu"
+    assert state["world_size"] == 1
+
+
+def test_aggregate_rank_states_restores_each_rank_independently(monkeypatch):
+    import src.experiment.rng_protocol as rng_protocol_module
+
+    monkeypatch.setattr(rng_protocol_module, "_current_world_size", lambda: 2)
+    p0 = IndependentRNGProtocol(seed=17, rank=0, attempt=4, microbatch=2)
+    p1 = IndependentRNGProtocol(seed=17, rank=1, attempt=4, microbatch=2)
+    p0.draw("noise", (11,))
+    p1.draw("noise", (11,))
+    state0 = p0.state_dict()
+    state1 = p1.state_dict()
+    expected = {
+        rank: {stream: _draw(protocol, stream) for stream in RNG_STREAMS}
+        for rank, protocol in ((0, p0), (1, p1))
+    }
+    aggregate = aggregate_rank_states([state0, state1])
+    assert aggregate["world_size"] == 2
+    assert set(aggregate["states_by_rank"]) == {0, 1}
+
+    for rank, expected_streams in expected.items():
+        restored = IndependentRNGProtocol(seed=17, rank=rank, attempt=4, microbatch=2)
+        restored.load_state_dict(aggregate)
+        assert {
+            stream: _draw(restored, stream) for stream in RNG_STREAMS
+        } == expected_streams
+
+
+def test_aggregate_requires_complete_rank_coverage():
+    state0 = IndependentRNGProtocol(seed=5, rank=0).state_dict()
+    state2 = IndependentRNGProtocol(seed=5, rank=2).state_dict()
+    with pytest.raises(RNGProtocolError):
+        aggregate_rank_states([state0, state2])
+
+
+def test_aggregate_rejects_world_size_mismatch():
+    p0 = IndependentRNGProtocol(seed=23, rank=0)
+    p1 = IndependentRNGProtocol(seed=23, rank=1)
+    aggregate = aggregate_rank_states([p0.state_dict(), p1.state_dict()])
+    target = IndependentRNGProtocol(seed=23, rank=0)
+    with pytest.raises(RNGProtocolError):
+        target.load_state_dict(aggregate)
+
+
+def test_aggregate_does_not_substitute_rank_zero():
+    p0 = IndependentRNGProtocol(seed=29, rank=0)
+    aggregate = aggregate_rank_states([p0.state_dict()])
+    # Force an aggregate that claims rank 1 exists but contains only rank 0.
+    aggregate["world_size"] = 1
+    aggregate["states_by_rank"] = {0: p0.state_dict()}
+    target = IndependentRNGProtocol(seed=29, rank=1)
+    with pytest.raises(RNGProtocolError):
+        target.load_state_dict(aggregate)
+
+
+def test_collect_rank_rng_protocol_states_without_distributed():
+    from src.training.resume_policy import collect_rank_rng_protocol_states
+
+    local = IndependentRNGProtocol(seed=31, rank=0, attempt=2, microbatch=1)
+    aggregate = collect_rank_rng_protocol_states(local.state_dict())
+    assert aggregate["world_size"] == 1
+    assert aggregate["generator_device"] == "cpu"
+    assert aggregate["states_by_rank"][0]["attempt"] == 2
+    assert aggregate["states_by_rank"][0]["microbatch"] == 1
