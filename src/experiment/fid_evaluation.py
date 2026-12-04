@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from typing import Any, Mapping
 
 from src.experiment.fid_protocol import (
@@ -28,6 +29,15 @@ def _manifest_final_keys(manifest_path: str) -> set[tuple[str, str, int]]:
     return keys
 
 
+def _infer_count(metric_name: str) -> int:
+    """Infer the generated sample count from names like fid5k_full."""
+    match = re.search(r"(\d+)(k)?_", metric_name)
+    if match is None:
+        return 0
+    value = int(match.group(1))
+    return value * 1000 if match.group(2) else value
+
+
 def extract_fid_value(result_dict: Mapping[str, Any], metric_name: str) -> tuple[float, int]:
     """Extract a scalar FID and generated count from the evaluator's result dict."""
     metric = result_dict.get(metric_name)
@@ -50,12 +60,14 @@ def extract_fid_value(result_dict: Mapping[str, Any], metric_name: str) -> tuple
     if isinstance(metric, Mapping):
         for key in ("fid", "value", "mean_fid"):
             if key in metric:
-                return float(metric[key]), int(metric.get("count", 0))
+                count = metric.get("count")
+                return float(metric[key]), int(count) if count is not None else _infer_count(metric_name)
         numeric = [float(value) for value in metric.values() if isinstance(value, (int, float))]
         if numeric:
-            return numeric[0], int(metric.get("count", 0))
+            count = metric.get("count")
+            return numeric[0], int(count) if count is not None else _infer_count(metric_name)
     if isinstance(metric, (int, float)):
-        return float(metric), 0
+        return float(metric), _infer_count(metric_name)
     raise ValueError(f"Unsupported FID result structure: {type(metric)!r}.")
 
 

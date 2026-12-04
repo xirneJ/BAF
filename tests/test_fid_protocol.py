@@ -83,7 +83,7 @@ def test_extract_fid_value_supports_evaluator_result_shapes():
     assert extract_fid_value(
         {"fid5k_full": {"results": {"fid5k_full_None": 263.48, "fid5k_full_1x256x256_None": 263.48}}},
         "fid5k_full",
-    ) == (263.48, 0)
+    ) == (263.48, 5000)
 
 
 def test_evaluation_entry_records_dev_result_and_rejects_final_reuse(tmp_path):
