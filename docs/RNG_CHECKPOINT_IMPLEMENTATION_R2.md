@@ -158,18 +158,18 @@ world_size 不一致失败
 
 ### 5.2 单卡严格断点续训
 
-`[Linux/GPU 实测部分通过]`
+`[Linux/GPU 实测已通过]`
 
-baseline：
+修复后 baseline：
 
 ```text
 experiments/0017-.../output/snapshot-00000002.pt
 ```
 
-strict resume：
+修复后 strict resume：
 
 ```text
-experiments/0018-.../output/snapshot-00000002.pt
+experiments/0030-.../output/snapshot-00000002.pt
 ```
 
 恢复参数：
@@ -190,6 +190,7 @@ ema True
 optimizer True
 data_states True
 data_state True
+rng_states True
 rng_protocol aggregate True
 五流 data/class/noise/time/augmentation True
 attempts 2 / 2
@@ -198,33 +199,15 @@ ema_updates 2 / 2
 cur_step 2 / 2
 ```
 
-legacy global RNG：
-
-```text
-rng_states False
-差异字段：rng_states/0/torch_cuda/0
-```
-
-但恢复后立即捕获的状态（BGC_BRANCH_PREFLIGHT）：
-
-```text
-rng_states_equal True
-data_states_equal True
-rng_protocol_equal True
-```
-
 结论：
 
 ```text
-checkpoint 中 global RNG 的保存和即时恢复是正确的
-从 load 到下一次 update 之间的后置初始化代码消费了 CUDA RNG
-导致 step2 结束时的 global CUDA RNG 状态不同
-五流 RNG（训练实际使用的协议）严格连续
+legacy global CPU/CUDA RNG 在修复后已经端到端严格一致
 ```
 
 ### 5.3 双卡严格断点续训
 
-`[Linux/GPU 实测部分通过]`
+`[Linux/GPU 实测已通过]`
 
 baseline：
 
@@ -232,10 +215,10 @@ baseline：
 experiments/0026-.../output/snapshot-00000002.pt
 ```
 
-strict resume：
+修复后 strict resume：
 
 ```text
-experiments/0027-.../output/snapshot-00000002.pt
+experiments/0031-.../output/snapshot-00000002.pt
 ```
 
 比较结果：
@@ -246,22 +229,22 @@ ema True
 optimizer True
 data_states True
 data_state True
-rng aggregate True
+rng_states True
+rng_protocol True
 world_size 2 / 2
 rank0 五流 True
 rank1 五流 True
 attempts 2 / 2
 successful_updates 2 / 2
 ema_updates 2 / 2
+cur_step 2 / 2
 ```
 
-legacy global RNG：
+结论：
 
 ```text
-rng_states False
+双卡 per-rank RNG、legacy global RNG 和训练状态严格一致
 ```
-
-与单卡一样，只差 global CUDA RNG。
 
 ### 5.4 I1/I2 分支
 
@@ -374,36 +357,21 @@ rank state 完整
 `[尚未验证/待确认]`
 
 ```text
-1. legacy global CUDA RNG 端到端严格连续
-   已实现后置初始化后的二次恢复：
-     network_utils.restore_loaded_rank_rng_state()
-   调用位置：train.py 中 log_real_samples / init_ldm_autoencoder_stats 之后
-   本地 CPU 测试通过
-   尚未在 GPU 上重新执行 strict-resume 对比
-2. skip 后恢复连续性
-3. data loader worker RNG 捕获
-4. 不同显式 CUDA device 字符串（cuda:0/cuda:1）的 per-rank 设备恢复
-5. 官方 alphaflow-B-2.pt 的 Dev FID 尚未运行
-6. P1 初始化、δ、预算、batch/GPU/world_size 尚未冻结
+1. skip 后恢复连续性
+2. data loader worker RNG 捕获
+3. 不同显式 CUDA device 字符串（cuda:0/cuda:1）的 per-rank 设备恢复
+4. 官方 alphaflow-B-2.pt 的 Dev FID 尚未运行
+5. P1 初始化、δ、预算、batch/GPU/world_size 尚未冻结
 ```
 
-实现说明：
+legacy global CUDA RNG 端到端问题已经通过：
 
 ```text
-src/training/network_utils.py
-  _LAST_LOADED_RNG_STATES
-  restore_loaded_rank_rng_state()
-
-src/train.py
-  在后置初始化之后、训练循环之前再次恢复 legacy rank RNG
+network_utils.restore_loaded_rank_rng_state()
 ```
 
-当前状态：
-
-```text
-[本地 CPU 测试已通过] 新增后置恢复测试
-[尚未验证] GPU 端到端 strict resume 对比
-```
+在 `src/train.py` 的后置初始化之后、训练循环之前再次恢复解决。  
+单卡/双卡 strict-resume 实测均已一致。
 
 ## 9. 验证脚本
 
