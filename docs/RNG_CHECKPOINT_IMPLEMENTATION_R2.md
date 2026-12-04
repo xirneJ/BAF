@@ -352,16 +352,103 @@ rank state 完整
 
 当前默认仍为 legacy；本轮未修改默认策略。
 
+### 5.6 skip 后恢复
+
+`[Linux/GPU 实测已通过]`
+
+使用有界测试参数：
+
+```text
+BGC_DEBUG_SKIP_MAX_ATTEMPTS=1
+training.max_steps=1
+```
+
+baseline：
+
+```text
+experiments/0032-.../
+```
+
+resume：
+
+```text
+experiments/0033-.../
+```
+
+结果：
+
+```text
+attempts            2 / 2
+successful_updates  1 / 1
+ema_updates         1 / 1
+skipped_updates     1 / 1
+next_attempt_id     2 / 2
+budget_state        完全一致
+net/ema/optimizer/data/rng_states/rng_protocol  全部一致
+```
+
+说明：
+
+```text
+第一个 attempt 被 skip
+skip 不增加 successful_updates，不更新 EMA
+resume 后 attempt 计数、RNG、data position 和 budget 状态连续
+```
+
+`BGC_DEBUG_SKIP_MAX_ATTEMPTS` 是仅用于有界测试的调试参数，不改变正式训练语义。
+
+### 5.7 DataLoader worker RNG 审查
+
+`[源码已确认；worker 级确定性仍需单独验证]`
+
+当前 deterministic 数据管线：
+
+```text
+src/data/deterministic.py
+  DeterministicBatchSampler:
+    数据顺序是 (seed, epoch, rank, dataset) 的纯函数
+  DeterministicAugmentationDataset:
+    每个样本的 augmentation seed 由稳定坐标派生
+    临时设置/恢复 Python/NumPy/Torch RNG
+```
+
+因此：
+
+```text
+worker 自身 RNG 不参与样本内容和 batch 顺序
+worker 内部随机数会被 per-sample seed 覆盖并恢复
+```
+
+但：
+
+```text
+src/data/stateful.py 明确说明
+multi-worker/persistent DataLoader 的 worker 级确定性
+仍属于 P0-C/后续验证范围
+```
+
+当前 checkpoint 数据状态：
+
+```text
+保存 epoch、position、epoch_start_rng_state、sampler_state、loader signature
+```
+
+结论：
+
+```text
+确定性数据管线下，worker RNG 不是 P1 的独立恢复对象
+但尚未做 multi-worker 端到端恢复测试
+```
+
 ## 8. 未解决问题
 
 `[尚未验证/待确认]`
 
 ```text
-1. skip 后恢复连续性
-2. data loader worker RNG 捕获
-3. 不同显式 CUDA device 字符串（cuda:0/cuda:1）的 per-rank 设备恢复
-4. 官方 alphaflow-B-2.pt 的 Dev FID 尚未运行
-5. P1 初始化、δ、预算、batch/GPU/world_size 尚未冻结
+1. multi-worker / persistent DataLoader 的 worker 级端到端确定性
+2. 不同显式 CUDA device 字符串（cuda:0/cuda:1）的 per-rank 设备恢复
+3. 官方 alphaflow-B-2.pt 的 Dev FID 尚未运行
+4. P1 初始化、δ、预算、batch/GPU/world_size 尚未冻结
 ```
 
 legacy global CUDA RNG 端到端问题已经通过：
